@@ -1,5 +1,6 @@
 package com.npsoftdev.fixsimulator.plugins.connection;
 
+import com.npsoftdev.fixsimulator.core.AppHome;
 import com.npsoftdev.fixsimulator.core.FixSimulatorApplication;
 import com.npsoftdev.fixsimulator.plugins.connection.api.FixMessageListener;
 import com.npsoftdev.fixsimulator.plugins.connection.internal.GatewayConnectionService;
@@ -61,6 +62,12 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
 
     private static final long serialVersionUID = 1L;
     private static final Logger log = LoggerFactory.getLogger(DefaultFixGatewayPlugin.class);
+
+    /** QuickFIX/J setting naming the message-store directory. */
+    static final String FILE_STORE_PATH_KEY = "FileStorePath";
+
+    /** Store directory used when {@code fix-gateway.cfg} does not set one; relative to {@link AppHome}. */
+    static final String DEFAULT_FILE_STORE_PATH = "data/fix-store";
 
     // ── Nav ──────────────────────────────────────────────────────────────────
     private final String id;
@@ -346,7 +353,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
         // Stop only this session's connector — others are untouched.
         Connector connector = sessionConnectors.remove(sessionId);
         if (connector != null) {
-            archiveSessionFiles(sessionId, settings);
+            archiveSessionFiles(sessionId, fileStoreDirectory());
             connector.stop(true);
         }
 
@@ -387,6 +394,8 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
      */
     private void startSessionConnector(SessionID sid, SessionSettings perSessionSettings)
             throws ConfigError {
+
+        ensureFileStoreDirectory(sid, perSessionSettings);
 
         boolean acceptor = isAcceptor(perSessionSettings, sid);
         log.info("Starting FIX {} for session: {}", acceptor ? "acceptor" : "initiator", sid);
@@ -434,7 +443,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
             SessionID sid,
             com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest req) {
         try {
-            startSessionConnector(sid, buildPerSessionSettings(req));
+            startSessionConnector(sid, buildPerSessionSettings(req, fileStoreDirectory()));
         } catch (SessionStartException e) {
             throw e;
         } catch (ConfigError e) {
@@ -532,7 +541,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
      * {@link #buildPerSessionSettings(com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest)}
      * overload, guaranteeing the same code path as add/update.</p>
      */
-    private SessionSettings buildPerSessionSettings(SessionID sid) throws ConfigError {
+    SessionSettings buildPerSessionSettings(SessionID sid) throws ConfigError {
         String connectionType = safeGetStr(sid, "ConnectionType", "initiator");
         String beginString    = sid.getBeginString();
         String fixVersion     = beginString; // default for FIX 4.x
@@ -553,7 +562,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
                         sid.getSenderCompID(), sid.getTargetCompID(),
                         host, port, heartbeatSecs, resetOnLogon);
 
-        return buildPerSessionSettings(req);
+        return buildPerSessionSettings(req, fileStoreDirectory());
     }
 
     private String safeGetStr(SessionID sid, String key, String fallback) {
@@ -580,6 +589,17 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
     static SessionSettings buildPerSessionSettings(
             com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest req)
             throws ConfigError {
+        return buildPerSessionSettings(req, resolveFileStorePath(null, AppHome.resolve()));
+    }
+
+    /**
+     * As {@link #buildPerSessionSettings(com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest)},
+     * with the message store placed in {@code fileStoreDir}. Package-private for testing.
+     */
+    static SessionSettings buildPerSessionSettings(
+            com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest req,
+            Path fileStoreDir)
+            throws ConfigError {
 
         StringBuilder cfg = new StringBuilder();
         appendDefaultSection(cfg);
@@ -599,8 +619,12 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
         if ("FIXT.1.1".equals(req.beginString())) {
             cfg.append("DefaultApplVerID=").append(toApplVerID(req.fixVersion())).append("\n");
         }
-        return new SessionSettings(
+        SessionSettings perSession = new SessionSettings(
                 new java.io.ByteArrayInputStream(cfg.toString().getBytes(StandardCharsets.UTF_8)));
+        // Set directly rather than through the INI text so Windows paths and
+        // characters the parser treats specially survive unchanged.
+        perSession.setString(FILE_STORE_PATH_KEY, fileStoreDir.toString());
+        return perSession;
     }
 
     private static void appendDefaultSection(StringBuilder cfg) {
@@ -610,7 +634,6 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
         cfg.append("EndTime=00:00:00\n");
         cfg.append("UseDataDictionary=N\n");
         cfg.append("CheckLatency=N\n");
-        cfg.append("FileStorePath=data/fix-store\n");
     }
 
     // ── Persistence ──────────────────────────────────────────────────────────
@@ -636,7 +659,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
             appendDefaultKey(sb, "UseDataDictionary", "N");
             appendDefaultKey(sb, "ResetOnLogon",      "N");
             appendDefaultKey(sb, "CheckLatency",      "N");
-            appendDefaultKey(sb, "FileStorePath",     "data/fix-store");
+            appendDefaultKey(sb, FILE_STORE_PATH_KEY, DEFAULT_FILE_STORE_PATH);
             appendDefaultKey(sb, "SocketConnectHost", null);
             sb.append('\n');
 
@@ -706,12 +729,70 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
         return dict;
     }
 
+    // ── Message store location ────────────────────────────────────────────────
+
+    /**
+     * Resolves the message-store directory. An absolute path is used as given; a
+     * relative one is resolved against {@code home} (the {@link AppHome}), never
+     * against the JVM working directory. That matters for installed builds: a
+     * macOS app launched from Finder runs with {@code /} as its working directory,
+     * so QuickFIX/J would otherwise turn {@code data/fix-store} into
+     * {@code /data/fix-store}. A null or blank value falls back to
+     * {@link #DEFAULT_FILE_STORE_PATH}. Package-private for testing.
+     */
+    static Path resolveFileStorePath(String configured, Path home) {
+        String value = (configured == null || configured.isBlank())
+                ? DEFAULT_FILE_STORE_PATH : configured.trim();
+        Path path = Paths.get(value);
+        return (path.isAbsolute() ? path : home.resolve(path)).toAbsolutePath().normalize();
+    }
+
+    /**
+     * The message-store directory for every session: the {@code FileStorePath}
+     * from the {@code [DEFAULT]} section of {@code fix-gateway.cfg}, resolved by
+     * {@link #resolveFileStorePath}. Package-private for testing.
+     */
+    Path fileStoreDirectory() {
+        String configured = null;
+        if (settings != null) {
+            try { configured = settings.getString(FILE_STORE_PATH_KEY); } catch (Exception ignored) { }
+        }
+        return resolveFileStorePath(configured, AppHome.resolve());
+    }
+
+    /**
+     * Creates the session's message-store directory before QuickFIX/J opens its
+     * files. QFJ's own {@code mkdirs()} ignores failure, which surfaces later as
+     * an unhelpful {@code FileNotFoundException} inside a {@code ConfigError};
+     * failing here names the directory instead. Package-private for testing.
+     */
+    static void ensureFileStoreDirectory(SessionID sid, SessionSettings perSessionSettings) {
+        String dir;
+        try {
+            dir = perSessionSettings.getString(sid, FILE_STORE_PATH_KEY);
+        } catch (Exception e) {
+            return;   // no file store configured — nothing to create
+        }
+        try {
+            Files.createDirectories(Paths.get(dir));
+        } catch (IOException | RuntimeException e) {
+            throw new SessionStartException(
+                    "FIX session " + sid + " could not be started: cannot create message store directory "
+                    + dir + " (" + e + "). Set FileStorePath in fix-gateway.cfg to a writable directory.",
+                    false, e);
+        }
+        if (!Files.isWritable(Paths.get(dir))) {
+            throw new SessionStartException(
+                    "FIX session " + sid + " could not be started: message store directory " + dir
+                    + " is not writable. Set FileStorePath in fix-gateway.cfg to a writable directory.",
+                    false, null);
+        }
+    }
+
     // ── Settings helpers ──────────────────────────────────────────────────────
 
-    private static void archiveSessionFiles(String sessionId, SessionSettings settings) {
+    private static void archiveSessionFiles(String sessionId, Path dir) {
         try {
-            String fileStorePath = settings.getString("FileStorePath");
-            Path dir = Paths.get(fileStorePath);
             if (!Files.isDirectory(dir)) return;
 
             String filePrefix = sessionId.replaceAll("[:/\\\\*?\"<>|]", "-");

@@ -1,5 +1,6 @@
 package com.npsoftdev.fixsimulator.plugins.connection;
 
+import com.npsoftdev.fixsimulator.core.AppHome;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest;
 import com.npsoftdev.fixsimulator.plugins.connection.api.SessionStartException;
 import org.junit.jupiter.api.Nested;
@@ -14,6 +15,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -249,6 +251,142 @@ class DefaultFixGatewayPluginTest {
         }
     }
 
+    // ── Message store location ────────────────────────────────────────────────
+
+    /**
+     * The message store must go where {@code FileStorePath} says, and a relative
+     * path must be resolved against the app home, not the working directory.
+     *
+     * <p>Regression for a packaged macOS build failing with
+     * {@code FileNotFoundException: /data/fix-store/...}: the per-session builder
+     * hardcoded {@code FileStorePath=data/fix-store}, ignoring the cfg file, and
+     * QuickFIX/J resolved it against the working directory, which is {@code /}
+     * for an app launched from Finder.</p>
+     */
+    @Nested
+    class FileStoreLocation {
+
+        @TempDir
+        Path tempDir;
+
+        private final NewSessionRequest initiator = new NewSessionRequest(
+                "Initiator", "FIXT.1.1", "FIX.5.0SP2",
+                "CLIENT1", "SME", "localhost", 9876, 30, true);
+
+        @Test
+        void relativePath_resolvesAgainstHome_notWorkingDirectory() {
+            Path home = tempDir.resolve("home");
+            assertEquals(home.resolve("data/fix-store").toAbsolutePath().normalize(),
+                    DefaultFixGatewayPlugin.resolveFileStorePath("data/fix-store", home));
+        }
+
+        @Test
+        void absolutePath_isUsedAsGiven() {
+            Path store = tempDir.resolve("elsewhere/store").toAbsolutePath();
+            assertEquals(store, DefaultFixGatewayPlugin.resolveFileStorePath(
+                    store.toString(), tempDir.resolve("home")));
+        }
+
+        @Test
+        void missingOrBlankPath_fallsBackToDefaultUnderHome() {
+            Path home = tempDir.resolve("home");
+            Path expected = home.resolve(DefaultFixGatewayPlugin.DEFAULT_FILE_STORE_PATH)
+                    .toAbsolutePath().normalize();
+            assertEquals(expected, DefaultFixGatewayPlugin.resolveFileStorePath(null, home));
+            assertEquals(expected, DefaultFixGatewayPlugin.resolveFileStorePath("  ", home));
+        }
+
+        @Test
+        void perSessionSettings_carryTheGivenStoreDirectory() throws ConfigError {
+            Path store = tempDir.resolve("Application Support/FIXulator/data/fix-store");
+
+            SessionSettings s = DefaultFixGatewayPlugin.buildPerSessionSettings(initiator, store);
+
+            assertEquals(store.toString(), s.getString("FileStorePath"));
+            assertEquals(store.toString(), s.getString(sessionId(s), "FileStorePath"));
+        }
+
+        @Test
+        void defaultPerSessionSettings_neverUseARelativeStorePath() throws ConfigError {
+            SessionSettings s = DefaultFixGatewayPlugin.buildPerSessionSettings(initiator);
+
+            assertTrue(Paths.get(s.getString("FileStorePath")).isAbsolute(),
+                    "a relative FileStorePath would be resolved against the working directory");
+        }
+
+        @Test
+        void fileStorePathFromConfig_reachesTheSessionConnectorSettings() throws Exception {
+            Path store = tempDir.resolve("custom-store").toAbsolutePath();
+            DefaultFixGatewayPlugin plugin = pluginWithDefaults(
+                    "FileStorePath=" + store + "\n", fixtSession());
+
+            SessionSettings s = plugin.buildPerSessionSettings(
+                    new SessionID("FIXT.1.1", "CLIENT1", "SME"));
+
+            assertEquals(store.toString(), s.getString(sessionId(s), "FileStorePath"));
+        }
+
+        @Test
+        void relativeFileStorePathFromConfig_resolvesAgainstAppHome() throws Exception {
+            Path home = tempDir.resolve("app-home");
+            System.setProperty(AppHome.HOME_PROPERTY, home.toString());
+            try {
+                DefaultFixGatewayPlugin plugin = pluginWithDefaults(
+                        "FileStorePath=store/fix\n", fixtSession());
+
+                SessionSettings s = plugin.buildPerSessionSettings(
+                        new SessionID("FIXT.1.1", "CLIENT1", "SME"));
+
+                assertEquals(home.resolve("store/fix").toAbsolutePath().normalize().toString(),
+                        s.getString(sessionId(s), "FileStorePath"));
+            } finally {
+                System.clearProperty(AppHome.HOME_PROPERTY);
+            }
+        }
+
+        @Test
+        void persistSettings_keepsTheConfiguredStorePath() throws Exception {
+            Path cfgPath = tempDir.resolve("fix-gateway.cfg");
+            Path store = tempDir.resolve("custom-store").toAbsolutePath();
+            DefaultFixGatewayPlugin plugin = pluginWithDefaults(cfgPath,
+                    "FileStorePath=" + store + "\n", fixtSession());
+
+            plugin.persistSettings();
+
+            SessionSettings reloaded = new SessionSettings(Files.newInputStream(cfgPath));
+            assertEquals(store.toString(), reloaded.getString("FileStorePath"));
+        }
+
+        @Test
+        void ensureFileStoreDirectory_createsMissingDirectories() throws ConfigError {
+            Path store = tempDir.resolve("a/b/fix-store");
+            SessionSettings s = DefaultFixGatewayPlugin.buildPerSessionSettings(initiator, store);
+
+            DefaultFixGatewayPlugin.ensureFileStoreDirectory(sessionId(s), s);
+
+            assertTrue(Files.isDirectory(store));
+        }
+
+        @Test
+        void ensureFileStoreDirectory_namesTheDirectoryWhenItCannotBeCreated() throws Exception {
+            Path blocker = Files.writeString(tempDir.resolve("not-a-dir"), "x");
+            Path store = blocker.resolve("fix-store");
+            SessionSettings s = DefaultFixGatewayPlugin.buildPerSessionSettings(initiator, store);
+
+            SessionStartException e = assertThrows(SessionStartException.class,
+                    () -> DefaultFixGatewayPlugin.ensureFileStoreDirectory(sessionId(s), s));
+            assertTrue(e.getMessage().contains(store.toString()),
+                    "the error must name the store directory: " + e.getMessage());
+            assertFalse(e.isPortInUse());
+        }
+
+        private String fixtSession() {
+            return "[SESSION]\nBeginString=FIXT.1.1\nSenderCompID=CLIENT1\nTargetCompID=SME\n"
+                 + "ConnectionType=initiator\nSocketConnectHost=localhost\nSocketConnectPort=9876\n"
+                 + "DefaultApplVerID=9\n";
+        }
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /**
@@ -456,9 +594,22 @@ class DefaultFixGatewayPluginTest {
      */
     private static DefaultFixGatewayPlugin pluginWithSessions(Path cfgPath, String sessionCfg)
             throws ConfigError, IOException {
+        return pluginWithDefaults(cfgPath, "", sessionCfg);
+    }
+
+    private static DefaultFixGatewayPlugin pluginWithDefaults(String extraDefaults, String sessionCfg)
+            throws ConfigError, IOException {
+        return pluginWithDefaults(null, extraDefaults, sessionCfg);
+    }
+
+    /** As {@link #pluginWithSessions}, with extra {@code key=value} lines in {@code [DEFAULT]}. */
+    private static DefaultFixGatewayPlugin pluginWithDefaults(Path cfgPath, String extraDefaults,
+                                                              String sessionCfg)
+            throws ConfigError, IOException {
         String full = "[DEFAULT]\nConnectionType=initiator\nReconnectInterval=5\n"
                     + "StartTime=00:00:00\nEndTime=00:00:00\nHeartBtInt=30\n"
-                    + "UseDataDictionary=N\nResetOnLogon=Y\nCheckLatency=N\n\n"
+                    + "UseDataDictionary=N\nResetOnLogon=Y\nCheckLatency=N\n"
+                    + extraDefaults + "\n"
                     + sessionCfg;
 
         SessionSettings settings = new SessionSettings(
