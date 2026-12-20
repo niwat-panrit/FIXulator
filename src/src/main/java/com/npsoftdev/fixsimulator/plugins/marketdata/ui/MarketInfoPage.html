@@ -1,0 +1,75 @@
+<html xmlns:wicket="http://wicket.apache.org">
+<body>
+<wicket:extend>
+
+    <div class="page-header">
+        <h4><i class="bi bi-graph-up-arrow me-2 text-primary"></i>Market info</h4>
+    </div>
+
+    <!-- No market data session configured yet -->
+    <div wicket:id="noMdSessions" class="alert alert-info py-2 md-notice">
+        <i class="bi bi-info-circle me-1"></i>
+        No market data session is configured.
+        <span wicket:id="manageConnectionsHint">
+            Add one on <a href="/connections">FIX Connections</a> with <strong>Purpose: Market data</strong>.
+        </span>
+    </div>
+
+    <div wicket:id="mdRoot" class="md-root">
+
+        <!-- ── Toolbar ─────────────────────────────────────────────────────── -->
+        <div class="md-toolbar">
+            <form wicket:id="sessionForm" class="md-toolbar-group">
+                <label class="md-toolbar-label" for="mdSessionSelect">Market data session</label>
+                <select wicket:id="mdSession" id="mdSessionSelect" class="form-select form-select-sm md-session-select"></select>
+            </form>
+
+            <div class="md-toolbar-group">
+                <span id="mdSessionStatus" class="badge bg-secondary">No session</span>
+                <a wicket:id="mdConnect" id="mdConnectBtn" class="btn btn-sm btn-success py-0 px-2" hidden="hidden">
+                    <i class="bi bi-plug-fill me-1"></i><span id="mdConnectLabel">Connect</span>
+                </a>
+                <a wicket:id="mdDisconnect" id="mdDisconnectBtn" class="btn btn-sm btn-danger py-0 px-2" hidden="hidden">
+                    <i class="bi bi-x-circle me-1"></i>Disconnect
+                </a>
+            </div>
+
+            <form wicket:id="addForm" class="md-toolbar-group">
+                <input type="text" wicket:id="symbol" class="form-control form-control-sm md-symbol-input"
+                       list="mdInstrumentList" placeholder="Symbol, e.g. PTT" autocomplete="off"
+                       spellcheck="false" maxlength="31"/>
+                <button wicket:id="addBtn" class="btn btn-sm btn-primary">
+                    <i class="bi bi-plus-circle me-1"></i>Subscribe
+                </button>
+            </form>
+            <!-- Outside the form: the form is re-rendered after each add, and the
+                 script holds a reference to this element. -->
+            <span id="mdCount" class="md-count">0 / 0</span>
+
+            <div class="md-toolbar-group ms-auto">
+                <label class="md-toolbar-label" for="mdDepth">Levels</label>
+                <select id="mdDepth" class="form-select form-select-sm md-depth-select">
+                    <option value="5">5</option>
+                    <option value="10" selected="selected">10</option>
+                    <option value="20">20</option>
+                </select>
+                <span id="mdLink" class="md-link" title="Live feed">
+                    <i class="bi bi-circle-fill"></i><span id="mdLinkLabel">Connecting…</span>
+                </span>
+            </div>
+        </div>
+
+        <div id="mdReference" class="md-reference text-muted"></div>
+        <datalist id="mdInstrumentList"></datalist>
+
+        <div id="mdEmpty" class="md-empty">
+            <i class="bi bi-binoculars"></i>
+            <div>Select a market data session, then subscribe to a symbol to see its depth, status and statistics.</div>
+        </div>
+
+        <div id="mdGrid" class="md-grid"></div>
+    </div>
+
+</wicket:extend>
+</body>
+</html>

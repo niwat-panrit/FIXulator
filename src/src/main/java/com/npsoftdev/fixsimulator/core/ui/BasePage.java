@@ -6,6 +6,7 @@ import com.npsoftdev.fixsimulator.core.plugin.NavSection;
 import com.npsoftdev.fixsimulator.core.plugin.PluginRegistry;
 import com.npsoftdev.fixsimulator.core.plugin.SimulatorPlugin;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 import com.npsoftdev.fixsimulator.plugins.connection.api.SessionStartException;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.SessionActivity;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.SessionDetails;
@@ -264,7 +265,9 @@ public abstract class BasePage extends WebPage {
                     @Override
                     protected List<SessionDetails> load() {
                         ConnectionService cs = connSvc();
-                        return cs != null ? cs.listSessions() : Collections.emptyList();
+                        // Market data sessions are picked on the Market info page.
+                        return cs != null ? cs.listSessions(SessionPurpose.ORDER_ENTRY)
+                                          : Collections.emptyList();
                     }
                 }) {
             @Override
@@ -501,7 +504,9 @@ public abstract class BasePage extends WebPage {
         if (sid == null) return false;
         ConnectionService cs = connSvc();
         if (cs == null) return false;
-        return !"UNKNOWN".equals(cs.getStatus(sid));
+        // A session edited into a market data session no longer belongs here.
+        return !"UNKNOWN".equals(cs.getStatus(sid))
+                && cs.getSessionPurpose(sid) == SessionPurpose.ORDER_ENTRY;
     }
 
     private static String statusBadgeCss(String status) {

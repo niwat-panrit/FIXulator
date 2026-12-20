@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import com.npsoftdev.fixsimulator.plugins.connection.api.SessionFacade;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 import com.npsoftdev.fixsimulator.plugins.user.api.User;
 
 /**
@@ -56,6 +57,7 @@ public class GatewayConnectionService implements ConnectionService, Serializable
         String connectionType = "";
         String hostPort       = "";
         int    heartbeatSecs  = 0;
+        SessionPurpose purpose = SessionPurpose.ORDER_ENTRY;
 
         volatile SessionStatus status = SessionStatus.CREATED;
 
@@ -170,7 +172,8 @@ public class GatewayConnectionService implements ConnectionService, Serializable
                     state.heartbeatSecs,
                     getStatus(sid),
                     getTxSequence(sid),
-                    getRxSequence(sid)
+                    getRxSequence(sid),
+                    state.purpose
             ));
         }
         return result;
@@ -197,6 +200,12 @@ public class GatewayConnectionService implements ConnectionService, Serializable
         return enabledSessions.contains(sessionId)
                 ? SessionActivity.PENDING
                 : SessionActivity.IDLE;
+    }
+
+    @Override
+    public SessionPurpose getSessionPurpose(String sessionId) {
+        SessionState s = states.get(sessionId);
+        return s != null ? s.purpose : SessionPurpose.ORDER_ENTRY;
     }
 
     @Override
@@ -406,6 +415,8 @@ public class GatewayConnectionService implements ConnectionService, Serializable
                 String port = safeGet(sid, "SocketAcceptPort", "?");
                 state.hostPort = "0.0.0.0:" + port;
             }
+
+            state.purpose = SessionPurpose.fromSetting(safeGet(sid, SessionPurpose.SETTING_KEY, null));
 
             String hb = safeGet(sid, "HeartBtInt", "0");
             state.heartbeatSecs = Integer.parseInt(hb);

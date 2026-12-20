@@ -6,6 +6,7 @@ import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.SessionActivity;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.SessionDetails;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 import com.npsoftdev.fixsimulator.plugins.connection.api.SessionStartException;
 import org.apache.wicket.Application;
 import org.apache.wicket.AttributeModifier;
@@ -23,6 +24,7 @@ import org.apache.wicket.ajax.markup.html.form.AjaxButton;
 import org.apache.wicket.markup.html.WebMarkupContainer;
 import org.apache.wicket.markup.html.basic.Label;
 import org.apache.wicket.markup.html.form.CheckBox;
+import org.apache.wicket.markup.html.form.ChoiceRenderer;
 import org.apache.wicket.markup.html.form.DropDownChoice;
 import org.apache.wicket.markup.html.form.Form;
 import org.apache.wicket.markup.html.form.NumberTextField;
@@ -121,6 +123,14 @@ public class ConnectionManagementPage extends BasePage {
                 item.add(new Label("heartbeat",      s.heartbeatSecs() + "s"));
                 item.add(new Label("txSeq",          String.valueOf(s.txSeq())));
                 item.add(new Label("rxSeq",          String.valueOf(s.rxSeq())));
+
+                // Purpose badge: which handler — order entry or market data — gets its messages
+                Label purposeBadge = new Label("purposeBadge", s.purpose().label());
+                purposeBadge.add(AttributeModifier.replace("class",
+                        s.purpose() == SessionPurpose.MARKET_DATA
+                                ? "badge text-bg-info"
+                                : "badge text-bg-primary"));
+                item.add(purposeBadge);
 
                 // Connection-type badge
                 Label typeBadge = new Label("connectionTypeBadge", s.connectionType());
@@ -256,14 +266,28 @@ public class ConnectionManagementPage extends BasePage {
                 List.of("Initiator", "Acceptor")).setRequired(true));
 
         // BeginString field — auto-updated when fixVersion changes
-        TextField<String> beginStringField = new TextField<>("beginString");
+        TextField<String> beginStringField = new TextField<>("beginString") {
+            @Override
+            protected void onConfigure() {
+                super.onConfigure();
+                setEnabled(model.purpose != SessionPurpose.MARKET_DATA);
+            }
+        };
         beginStringField.setOutputMarkupId(true);
         beginStringField.setRequired(true);
         form.add(beginStringField);
 
-        // fixVersion dropdown — updates beginString on change
+        // fixVersion dropdown — updates beginString on change. A market data
+        // session speaks FIX 5.0 SP2 only, so the version is fixed for one.
         DropDownChoice<String> fixVersionChoice = new DropDownChoice<>("fixVersion",
-                List.of("FIX.4.2", "FIX.4.4", "FIX.5.0", "FIX.5.0SP1", "FIX.5.0SP2"));
+                List.of("FIX.4.2", "FIX.4.4", "FIX.5.0", "FIX.5.0SP1", "FIX.5.0SP2")) {
+            @Override
+            protected void onConfigure() {
+                super.onConfigure();
+                setEnabled(model.purpose != SessionPurpose.MARKET_DATA);
+            }
+        };
+        fixVersionChoice.setOutputMarkupId(true);
         fixVersionChoice.setRequired(true);
         fixVersionChoice.add(new AjaxFormComponentUpdatingBehavior("change") {
             @Override
@@ -273,6 +297,26 @@ public class ConnectionManagementPage extends BasePage {
             }
         });
         form.add(fixVersionChoice);
+
+        // Purpose decides which handler gets the session's messages: the order
+        // pages, or the Market info page. Market data is FIX 5.0 SP2 only.
+        DropDownChoice<SessionPurpose> purposeChoice = new DropDownChoice<>("purpose",
+                List.of(SessionPurpose.values()),
+                new ChoiceRenderer<>() {
+                    @Override
+                    public Object getDisplayValue(SessionPurpose p) { return p.label(); }
+                    @Override
+                    public String getIdValue(SessionPurpose p, int index) { return p.name(); }
+                });
+        purposeChoice.setRequired(true);
+        purposeChoice.add(new AjaxFormComponentUpdatingBehavior("change") {
+            @Override
+            protected void onUpdate(AjaxRequestTarget target) {
+                model.applyPurposeDefaults();
+                target.add(fixVersionChoice, beginStringField);
+            }
+        });
+        form.add(purposeChoice);
 
         form.add(new TextField<String>("senderCompID").setRequired(true));
         form.add(new TextField<String>("targetCompID").setRequired(true));
@@ -286,6 +330,9 @@ public class ConnectionManagementPage extends BasePage {
             protected void onSubmit(AjaxRequestTarget target) {
                 ConnectionService cs = connSvc();
                 if (cs != null) {
+                    // The version fields are disabled for market data, so they are
+                    // not submitted; set them here rather than trusting the browser.
+                    model.applyPurposeDefaults();
                     NewSessionRequest req = new NewSessionRequest(
                             model.connectionType,
                             model.fixVersion,
@@ -295,7 +342,8 @@ public class ConnectionManagementPage extends BasePage {
                             model.host,
                             model.port,
                             model.heartbeatSecs,
-                            model.resetOnLogon
+                            model.resetOnLogon,
+                            model.purpose
                     );
                     try {
                         if (model.editingSessionId != null) {
@@ -405,6 +453,15 @@ public class ConnectionManagementPage extends BasePage {
         Integer port           = 9876;
         Integer heartbeatSecs  = 30;
         boolean resetOnLogon   = true;
+        SessionPurpose purpose = SessionPurpose.ORDER_ENTRY;
+
+        /** A market data session is FIX 5.0 SP2 over FIXT.1.1, whatever was chosen before. */
+        void applyPurposeDefaults() {
+            if (purpose == SessionPurpose.MARKET_DATA) {
+                fixVersion  = "FIX.5.0SP2";
+                beginString = "FIXT.1.1";
+            }
+        }
 
         void resetToDefaults() {
             editingSessionId = null;
@@ -418,6 +475,7 @@ public class ConnectionManagementPage extends BasePage {
             port             = 9876;
             heartbeatSecs    = 30;
             resetOnLogon     = true;
+            purpose          = SessionPurpose.ORDER_ENTRY;
         }
 
         void populateFrom(SessionDetails s) {
@@ -428,6 +486,7 @@ public class ConnectionManagementPage extends BasePage {
             targetCompID     = s.targetCompID();
             heartbeatSecs    = s.heartbeatSecs();
             resetOnLogon     = true;
+            purpose          = s.purpose();
 
             // s.fixVersion() is the QuickFIX/J BeginString (e.g. "FIX.4.4" or "FIXT.1.1")
             if (s.fixVersion().startsWith("FIXT")) {

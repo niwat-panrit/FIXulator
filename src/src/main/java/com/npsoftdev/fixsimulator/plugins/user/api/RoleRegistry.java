@@ -36,7 +36,8 @@ public final class RoleRegistry implements Serializable {
                     Permission.VIEW_MANAGE_FIX_CONNECTIONS,
                     Permission.USE_VIEW_MANAGE_FIX_TEMPLATES,
                     Permission.USE_VIEW_MANAGE_DYNAMIC_VALUES,
-                    Permission.USE_VIEW_MANAGE_VALUE_MAPPINGS
+                    Permission.USE_VIEW_MANAGE_VALUE_MAPPINGS,
+                    Permission.VIEW_MARKET_DATA
             )
     );
 

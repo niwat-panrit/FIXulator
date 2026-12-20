@@ -48,6 +48,10 @@
     <!-- QuickFIX/J per-message raw logs are DEBUG — silenced at root INFO level;
          enable individually when raw protocol tracing is needed -->
     <logger name="quickfixj.msg"      level="DEBUG"/>
+    <!-- Raw incoming messages of market data sessions. A feed sends incremental
+         refreshes continuously, so they are kept out of the log; set this to
+         INFO to trace a feed message by message. -->
+    <logger name="quickfixj.msg.incoming.marketdata" level="WARN"/>
     <!-- QuickFIX/J internals -->
     <logger name="quickfix"           level="WARN"/>
 

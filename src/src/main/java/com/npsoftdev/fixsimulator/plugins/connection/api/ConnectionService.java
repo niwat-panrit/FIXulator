@@ -23,14 +23,37 @@ public interface ConnectionService {
             int    heartbeatSecs,
             String status,
             int    txSeq,
-            int    rxSeq
-    ) implements Serializable {}
+            int    rxSeq,
+            SessionPurpose purpose
+    ) implements Serializable {
+
+        /** An order entry session: what every session was before market data existed. */
+        public SessionDetails(String sessionId, String name, String fixVersion, String senderCompID,
+                              String targetCompID, String connectionType, String hostPort,
+                              int heartbeatSecs, String status, int txSeq, int rxSeq) {
+            this(sessionId, name, fixVersion, senderCompID, targetCompID, connectionType, hostPort,
+                    heartbeatSecs, status, txSeq, rxSeq, SessionPurpose.ORDER_ENTRY);
+        }
+    }
 
     /**
      * Returns a {@link SessionDetails} snapshot for every registered session,
      * combining static configuration with live sequence numbers and status.
      */
     List<SessionDetails> listSessions();
+
+    /** The sessions configured for {@code purpose}, e.g. only market data sessions. */
+    default List<SessionDetails> listSessions(SessionPurpose purpose) {
+        return listSessions().stream().filter(s -> s.purpose() == purpose).toList();
+    }
+
+    /**
+     * What the session is for. An unknown session is {@link SessionPurpose#ORDER_ENTRY},
+     * the purpose every session had before market data existed.
+     */
+    default SessionPurpose getSessionPurpose(String sessionId) {
+        return SessionPurpose.ORDER_ENTRY;
+    }
 
     /** Returns the IDs of all configured FIX sessions. */
     List<String> listSessionIds();
@@ -99,8 +122,21 @@ public interface ConnectionService {
             String  host,             // connect host (initiator) or bind host (acceptor)
             int     port,
             int     heartbeatSecs,
-            boolean resetOnLogon
-    ) {}
+            boolean resetOnLogon,
+            SessionPurpose purpose
+    ) {
+        public NewSessionRequest {
+            if (purpose == null) purpose = SessionPurpose.ORDER_ENTRY;
+        }
+
+        /** An order entry session. */
+        public NewSessionRequest(String connectionType, String fixVersion, String beginString,
+                                 String senderCompID, String targetCompID, String host, int port,
+                                 int heartbeatSecs, boolean resetOnLogon) {
+            this(connectionType, fixVersion, beginString, senderCompID, targetCompID, host, port,
+                    heartbeatSecs, resetOnLogon, SessionPurpose.ORDER_ENTRY);
+        }
+    }
 
     /** Adds and starts a new FIX session without restarting existing sessions. */
     void addSession(NewSessionRequest request);

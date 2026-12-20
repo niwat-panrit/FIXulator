@@ -19,7 +19,9 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService;
 import com.npsoftdev.fixsimulator.plugins.connection.api.SessionFacade;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 
 @ExtendWith(MockitoExtension.class)
 class GatewayConnectionServiceTest {
@@ -568,5 +570,45 @@ class GatewayConnectionServiceTest {
         return new NewSessionRequest(
                 "Initiator", "FIX.4.4", "FIX.4.4",
                 "SENDER", "TARGET", "localhost", 9876, 30, true);
+    }
+
+    // ── Session purpose ──────────────────────────────────────────────────────
+
+    @Nested
+    class Purpose {
+
+        private final SessionID md = new SessionID("FIXT.1.1", "MD_CLIENT1", "SME");
+
+        @Test
+        void purpose_isReadFromSettings_andMissingMeansOrderEntry() throws Exception {
+            quickfix.SessionSettings settings = new quickfix.SessionSettings(new java.io.ByteArrayInputStream((
+                    "[DEFAULT]\nConnectionType=initiator\n\n"
+                  + "[SESSION]\nBeginString=FIX.4.4\nSenderCompID=SIMULATOR\nTargetCompID=EXCHANGE\n\n"
+                  + "[SESSION]\nBeginString=FIXT.1.1\nSenderCompID=MD_CLIENT1\nTargetCompID=SME\n"
+                  + "SessionPurpose=MARKET_DATA\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            GatewayConnectionService cs = new GatewayConnectionService(sessionIDs, facade, settings);
+            cs.onSessionCreated(SID_A);
+            cs.onSessionCreated(md);
+
+            assertEquals(SessionPurpose.ORDER_ENTRY, cs.getSessionPurpose(SID_A.toString()));
+            assertEquals(SessionPurpose.MARKET_DATA, cs.getSessionPurpose(md.toString()));
+            assertEquals(List.of(SID_A.toString()), cs.listSessions(SessionPurpose.ORDER_ENTRY).stream()
+                    .map(ConnectionService.SessionDetails::sessionId).toList());
+            assertEquals(List.of(md.toString()), cs.listSessions(SessionPurpose.MARKET_DATA).stream()
+                    .map(ConnectionService.SessionDetails::sessionId).toList());
+        }
+
+        @Test
+        void unknownSession_isOrderEntry() {
+            assertEquals(SessionPurpose.ORDER_ENTRY, service.getSessionPurpose("nope"));
+        }
+
+        @Test
+        void storedValue_acceptsNameOrLabelInAnyCase() {
+            assertEquals(SessionPurpose.MARKET_DATA, SessionPurpose.fromSetting("market_data"));
+            assertEquals(SessionPurpose.MARKET_DATA, SessionPurpose.fromSetting("Market data"));
+            assertEquals(SessionPurpose.ORDER_ENTRY, SessionPurpose.fromSetting(null));
+            assertEquals(SessionPurpose.ORDER_ENTRY, SessionPurpose.fromSetting("something else"));
+        }
     }
 }

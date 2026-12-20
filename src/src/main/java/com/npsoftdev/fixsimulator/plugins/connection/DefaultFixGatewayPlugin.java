@@ -8,7 +8,9 @@ import com.npsoftdev.fixsimulator.plugins.connection.internal.GatewayMessageLogS
 import com.npsoftdev.fixsimulator.plugins.connection.internal.LiveSessionFacade;
 import com.npsoftdev.fixsimulator.core.ui.BasePage;
 import com.npsoftdev.fixsimulator.plugins.connection.api.MessageLogService;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 import com.npsoftdev.fixsimulator.plugins.connection.api.SessionStartException;
+import com.npsoftdev.fixsimulator.plugins.connection.internal.MarketDataDictionary;
 import quickfix.*;
 import quickfix.Dictionary;
 import quickfix.field.MsgType;
@@ -104,6 +106,13 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
      */
     private final Map<String, SessionID> sessionIDs = new ConcurrentHashMap<>();
 
+    /**
+     * Each session's {@link SessionPurpose}, cached because it is consulted for
+     * every message. Rebuilt from {@link #settings} on demand; kept in step on
+     * add / update / delete. Transient: rebuilt after deserialisation.
+     */
+    private transient Map<String, SessionPurpose> purposes;
+
     /** Listeners notified on every {@code toApp} / {@code fromApp} call. */
     private final List<FixMessageListener> messageListeners = new CopyOnWriteArrayList<>();
 
@@ -169,6 +178,15 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
 
         sessionConnectors = new ConcurrentHashMap<>();
 
+        // Sessions saved before market data existed have no purpose: they are all
+        // order entry sessions. Record that in the file so it says so explicitly.
+        int migrated = migrateSessionPurposes();
+        if (migrated > 0) {
+            log.info("Marked {} FIX session(s) without a purpose as {}", migrated,
+                    SessionPurpose.ORDER_ENTRY.label());
+            persistSettings();
+        }
+
         // Start one dedicated connector per configured session.
         List<SessionID> sids = new ArrayList<>();
         Iterator<SessionID> it = settings.sectionIterator();
@@ -223,12 +241,24 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
         sessionIDs.put(sessionID.toString(), sessionID);
         if (connectionService != null) connectionService.onLogon(sessionID);
         log.info("FIX session LOGON (connected): {}", sessionID);
+        SessionPurpose purpose = purposeOf(sessionID);
+        for (FixMessageListener l : messageListeners) {
+            if (!l.accepts(purpose)) continue;
+            try { l.onLogon(sessionID); }
+            catch (RuntimeException e) { log.warn("Logon listener failed for {}", sessionID, e); }
+        }
     }
 
     @Override
     public void onLogout(SessionID sessionID) {
         if (connectionService != null) connectionService.onLogout(sessionID);
         log.info("FIX session LOGOUT (disconnected): {}", sessionID);
+        SessionPurpose purpose = purposeOf(sessionID);
+        for (FixMessageListener l : messageListeners) {
+            if (!l.accepts(purpose)) continue;
+            try { l.onLogout(sessionID); }
+            catch (RuntimeException e) { log.warn("Logout listener failed for {}", sessionID, e); }
+        }
     }
 
     @Override
@@ -261,9 +291,18 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
     @Override
     public void fromApp(Message message, SessionID sessionID)
             throws FieldNotFound, IncorrectDataFormat, IncorrectTagValue, UnsupportedMessageType {
+        String type = msgType(message);
+        if (isFeedUpdate(sessionID, type)) {
+            // A market data feed sends incremental refreshes continuously. Keeping
+            // each one in the in-memory message log, and writing an INFO line for
+            // it, would grow memory without bound and swamp the application log;
+            // the Market info page shows their effect instead.
+            log.debug("← FIX RECEIVED [{}] type={} raw={}", sessionID, type, message);
+            publishInbound(sessionID, message);
+            return;
+        }
         if (messageLogService != null)
             messageLogService.record(sessionID, MessageLogService.Direction.RECEIVED, message);
-        String type = msgType(message);
         log.info("← FIX RECEIVED [{}] type={} ({})", sessionID, type, msgTypeName(type));
         log.debug("← FIX RECEIVED [{}] raw={}", sessionID, message);
         publishInbound(sessionID, message);
@@ -285,6 +324,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
         // Register in master settings for persistence.
         try {
             settings.set(sid, buildSessionDict(req));
+            purposes().put(sid.toString(), req.purpose());
         } catch (Exception e) {
             throw new RuntimeException("Failed to configure FIX session: " + sid, e);
         }
@@ -326,8 +366,10 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
 
         // Register the new session in master settings.
         SessionID newSid = new SessionID(req.beginString(), req.senderCompID(), req.targetCompID());
+        purposes().remove(oldSessionId);
         try {
             settings.set(newSid, buildSessionDict(req));
+            purposes().put(newSid.toString(), req.purpose());
         } catch (Exception e) {
             throw new RuntimeException("Failed to configure updated FIX session: " + newSid, e);
         }
@@ -366,6 +408,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
                 break;
             }
         }
+        purposes().remove(sessionId);
 
         persistSettings();
     }
@@ -555,12 +598,13 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
                 : Integer.parseInt(safeGetStr(sid, "SocketAcceptPort",  "9876"));
         int     heartbeatSecs = Integer.parseInt(safeGetStr(sid, "HeartBtInt", "30"));
         boolean resetOnLogon  = "Y".equalsIgnoreCase(safeGetStr(sid, "ResetOnLogon", "N"));
+        SessionPurpose purpose = SessionPurpose.fromSetting(safeGetStr(sid, SessionPurpose.SETTING_KEY, null));
 
         com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest req =
                 new com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest(
                         connectionType, fixVersion, beginString,
                         sid.getSenderCompID(), sid.getTargetCompID(),
-                        host, port, heartbeatSecs, resetOnLogon);
+                        host, port, heartbeatSecs, resetOnLogon, purpose);
 
         return buildPerSessionSettings(req, fileStoreDirectory());
     }
@@ -619,13 +663,67 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
         if ("FIXT.1.1".equals(req.beginString())) {
             cfg.append("DefaultApplVerID=").append(toApplVerID(req.fixVersion())).append("\n");
         }
+        cfg.append(SessionPurpose.SETTING_KEY).append('=').append(req.purpose().name()).append("\n");
         SessionSettings perSession = new SessionSettings(
                 new java.io.ByteArrayInputStream(cfg.toString().getBytes(StandardCharsets.UTF_8)));
         // Set directly rather than through the INI text so Windows paths and
         // characters the parser treats specially survive unchanged.
         perSession.setString(FILE_STORE_PATH_KEY, fileStoreDir.toString());
+        if (req.purpose() == SessionPurpose.MARKET_DATA) {
+            applyMarketDataSettings(perSession, req, fileStoreDir.resolveSibling(DICTIONARY_DIR));
+        }
         return perSession;
     }
+
+    /** Directory, next to the message store, that holds generated data dictionaries. */
+    static final String DICTIONARY_DIR = "dictionaries";
+
+    /**
+     * Gives a market data session a data dictionary, so QuickFIX/J parses the
+     * repeating groups that carry every price level, trade and statistic.
+     *
+     * <p>Order entry sessions keep {@code UseDataDictionary=N}: they never
+     * needed one, and turning validation on for them would change behaviour
+     * existing users rely on.</p>
+     *
+     * <p>Validation stays lenient. A simulator should show what the venue
+     * actually sent rather than reject it, and SME's field placement — fields
+     * after a group, a group entry's fields in a different order from the
+     * dictionary — is legal FIX that strict QuickFIX/J settings refuse. Above
+     * all {@code ValidateUnorderedGroupFields=N}: with it on, QuickFIX/J stops
+     * parsing at the first out-of-order entry field and silently drops the rest
+     * of the message.</p>
+     */
+    private static void applyMarketDataSettings(SessionSettings perSession,
+            com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest req,
+            Path dictionaryDir) throws ConfigError {
+        if (!"FIXT.1.1".equals(req.beginString())) {
+            throw new ConfigError("Market data sessions use FIX 5.0 SP2 over FIXT.1.1; "
+                    + req.senderCompID() + "->" + req.targetCompID() + " is " + req.beginString());
+        }
+        Path appDictionary;
+        try {
+            appDictionary = MarketDataDictionary.ensure(dictionaryDir);
+        } catch (java.io.IOException e) {
+            throw new ConfigError("Could not write the market data dictionary to " + dictionaryDir
+                    + ": " + e.getMessage());
+        }
+        perSession.setString(Session.SETTING_USE_DATA_DICTIONARY, "Y");
+        perSession.setString(Session.SETTING_TRANSPORT_DATA_DICTIONARY, MarketDataDictionary.TRANSPORT_DICTIONARY);
+        perSession.setString(Session.SETTING_APP_DATA_DICTIONARY, appDictionary.toString());
+        perSession.setString(Session.SETTING_VALIDATE_UNORDERED_GROUP_FIELDS, "N");
+        perSession.setString(Session.SETTING_VALIDATE_FIELDS_OUT_OF_ORDER, "N");
+        perSession.setString(Session.SETTING_VALIDATE_FIELDS_HAVE_VALUES, "N");
+        perSession.setString(Session.SETTING_VALIDATE_USER_DEFINED_FIELDS, "N");
+        perSession.setString(Session.SETTING_ALLOW_UNKNOWN_MSG_FIELDS, "Y");
+        perSession.setString(Session.SETTING_VALIDATE_INCOMING_MESSAGE, "N");
+        // A feed's raw messages get their own log category, which logback.xml
+        // keeps quiet: logging every incremental refresh would swamp the log.
+        perSession.setString(SLF4JLogFactory.SETTING_INMSG_CATEGORY, MARKET_DATA_INCOMING_LOG_CATEGORY);
+    }
+
+    /** Log category for a market data session's incoming raw messages. */
+    public static final String MARKET_DATA_INCOMING_LOG_CATEGORY = "quickfixj.msg.incoming.marketdata";
 
     private static void appendDefaultSection(StringBuilder cfg) {
         cfg.append("[DEFAULT]\n");
@@ -677,6 +775,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
                 appendSessionKey(sb, sid, "SocketConnectPort");
                 appendSessionKey(sb, sid, "SocketAcceptPort");
                 appendSessionKey(sb, sid, "DefaultApplVerID");
+                appendSessionKey(sb, sid, SessionPurpose.SETTING_KEY);
                 sb.append('\n');
             }
 
@@ -726,6 +825,7 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
         if ("FIXT.1.1".equals(req.beginString())) {
             dict.setString("DefaultApplVerID", toApplVerID(req.fixVersion()));
         }
+        dict.setString(SessionPurpose.SETTING_KEY, req.purpose().name());
         return dict;
     }
 
@@ -861,10 +961,59 @@ public class DefaultFixGatewayPlugin implements SimulatorPlugin, Application {
     }
 
     private void publishOutbound(SessionID sessionID, Message message) {
-        messageListeners.forEach(l -> l.onOutbound(sessionID, message));
+        SessionPurpose purpose = purposeOf(sessionID);
+        for (FixMessageListener l : messageListeners) {
+            if (l.accepts(purpose)) l.onOutbound(sessionID, message);
+        }
     }
 
     private void publishInbound(SessionID sessionID, Message message) {
-        messageListeners.forEach(l -> l.onInbound(sessionID, message));
+        SessionPurpose purpose = purposeOf(sessionID);
+        for (FixMessageListener l : messageListeners) {
+            if (l.accepts(purpose)) l.onInbound(sessionID, message);
+        }
+    }
+
+    // ── Session purpose ──────────────────────────────────────────────────────
+
+    private Map<String, SessionPurpose> purposes() {
+        if (purposes == null) purposes = new ConcurrentHashMap<>();
+        return purposes;
+    }
+
+    /**
+     * What the session is for, read from its {@code SessionPurpose} setting.
+     * Package-private for testing.
+     */
+    SessionPurpose purposeOf(SessionID sid) {
+        return purposes().computeIfAbsent(sid.toString(), k -> settings == null
+                ? SessionPurpose.ORDER_ENTRY
+                : SessionPurpose.fromSetting(safeGetStr(sid, SessionPurpose.SETTING_KEY, null)));
+    }
+
+    /** An incremental refresh on a market data session: the bulk of any feed. */
+    private boolean isFeedUpdate(SessionID sid, String msgType) {
+        return MsgType.MARKET_DATA_INCREMENTAL_REFRESH.equals(msgType)
+                && purposeOf(sid) == SessionPurpose.MARKET_DATA;
+    }
+
+    /**
+     * Gives every session without a {@code SessionPurpose} the purpose it has
+     * always had, {@link SessionPurpose#ORDER_ENTRY}, and returns how many it
+     * changed. The caller persists the result. Package-private for testing.
+     */
+    int migrateSessionPurposes() {
+        if (settings == null) return 0;
+        int changed = 0;
+        Iterator<SessionID> it = settings.sectionIterator();
+        while (it.hasNext()) {
+            SessionID sid = it.next();
+            if (safeGetStr(sid, SessionPurpose.SETTING_KEY, null) == null) {
+                settings.setString(sid, SessionPurpose.SETTING_KEY, SessionPurpose.ORDER_ENTRY.name());
+                changed++;
+            }
+        }
+        if (changed > 0 && purposes != null) purposes.clear();
+        return changed;
     }
 }

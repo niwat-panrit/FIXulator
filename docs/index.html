@@ -120,6 +120,7 @@
   <a href="#trades">Trades</a>
   <a href="#activity">FIX Activity</a>
   <a href="#compose">Compose a raw message</a>
+  <a href="#market-info">Market info</a>
   <strong>Templates</strong>
   <a href="#templates">Message templates</a>
   <a href="#fieldtypes">Field types</a>
@@ -250,9 +251,11 @@ icon and nothing changes.</p>
 
 <h3>Top bar</h3>
 <ul>
-  <li><strong>Session switcher</strong> — chooses which FIX session the pages act on.
-      Orders, Trades, and FIX Activity all follow this selection, and it is remembered
-      per user between restarts.</li>
+  <li><strong>Session switcher</strong> — chooses which <em>order entry</em> session the pages
+      act on. Orders, Trades, and FIX Activity all follow this selection, and it is remembered
+      per user between restarts. Market data sessions are not listed here: you pick one on the
+      <a href="#market-info">Market info</a> page, separately, so the two never disturb each
+      other.</li>
   <li><strong>Connect / Listen</strong> — starts the selected session. The button follows
       what the session is doing: <em>Connect</em> or <em>Listen</em> when it is idle,
       <em>Stop Connecting</em> or <em>Stop Listening</em> (amber) while it is dialling out or
@@ -267,7 +270,7 @@ icon and nothing changes.</p>
   <thead><tr><th>Section</th><th>Pages</th></tr></thead>
   <tbody>
     <tr><td>Overview</td><td>Dashboard</td></tr>
-    <tr><td>Monitoring</td><td>Orders, Trades, FIX Activity</td></tr>
+    <tr><td>FIX Testing</td><td>Orders, Trades, FIX Activity, Market info</td></tr>
     <tr><td>Admin</td><td>FIX Connections, FIX Message Templates, Dynamic Values,
         Value Mappings, User Management, System Logs</td></tr>
   </tbody>
@@ -276,7 +279,7 @@ icon and nothing changes.</p>
 
 <h3>Dashboard</h3>
 <p>Counters for active connections, total orders, filled trades, and messages in the last
-hour; a table of every configured session with its type, status, and TX/RX counts; and the
+hour; a table of every configured session with its type, purpose, status, and TX/RX counts; and the
 most recent messages on the active session. It refreshes on its own.</p>
 
 <h2 id="connections">FIX connections</h2>
@@ -288,6 +291,7 @@ Settings persist across restarts, as do sequence numbers.</p>
 <table>
   <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
   <tbody>
+    <tr><td>Purpose</td><td><code>Order entry</code> or <code>Market data</code> — see below.</td></tr>
     <tr><td>Connection type</td><td><code>Initiator</code> dials out; <code>Acceptor</code> listens.</td></tr>
     <tr><td>FIX version</td><td>Application version, e.g. <code>FIX.4.4</code> or <code>FIX.5.0</code>.</td></tr>
     <tr><td>Begin string</td><td>Transport version. Same as the FIX version for 4.x;
@@ -306,6 +310,27 @@ Settings persist across restarts, as do sequence numbers.</p>
   simply means nothing is listening at the other end yet. Start your counterparty, and
   FIXulator will retry on its own.</p>
 </div>
+
+<h3>Order entry and market data sessions</h3>
+
+<p>Every session has a <strong>purpose</strong>, which decides what FIXulator does with its
+messages:</p>
+
+<ul>
+  <li><strong>Order entry</strong> — orders, executions, templates and raw messages. These are
+      the sessions the top-bar switcher lists, and the ones Orders, Trades, FIX Activity and
+      Compose act on.</li>
+  <li><strong>Market data</strong> — reference data and level-2 prices, shown on the
+      <a href="#market-info">Market info</a> page. A market data session always uses
+      FIX 5.0 SP2 over <code>FIXT.1.1</code>, so the version fields are fixed when you choose
+      it. For SME's test environment that is port <code>9879</code>, with the
+      SenderCompID SME assigned you (for example <code>MD_CLIENT1</code>) and TargetCompID
+      <code>SME</code>.</li>
+</ul>
+
+<p>Sessions created before market data existed are all order entry sessions. On the first
+start of this version FIXulator marks each of them <em>Order entry</em> in
+<code>fix-gateway.cfg</code>, so nothing about them changes.</p>
 
 <h3>Acceptor sessions</h3>
 
@@ -397,6 +422,57 @@ which slides out from the side.</p>
   engine. If you supply them they are ignored, and correct values are substituted.</p>
 </div>
 
+<h2 id="market-info">Market info</h2>
+
+<p><em>FIX Testing → Market info.</em> Live market data from a market data session: one card
+per symbol with its order book, its feed status, and the day's statistics.</p>
+
+<ol>
+  <li>Pick a <strong>Market data session</strong>. This choice is yours alone and is remembered
+      between restarts; it does not change the order entry session in the top bar.</li>
+  <li>Press <strong>Connect</strong> if the session is not logged on. On logon FIXulator asks the
+      venue for its instrument list, which then suggests symbols as you type.</li>
+  <li>Type a symbol and press <strong>Subscribe</strong>. Remove one with the × on its card.</li>
+</ol>
+
+<p>Each card shows:</p>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Part</th><th>What it shows</th></tr></thead>
+  <tbody>
+    <tr><td>Status</td><td><em>Live</em>; <em>Subscribing</em> until the first snapshot arrives;
+        <em>Resyncing</em> after FIXulator noticed a missed update and asked for a fresh snapshot;
+        <em>Rejected</em> with the venue's reason; <em>Disconnected</em> (the last known state,
+        dimmed) or <em>Waiting for session</em> while the session is logged out. A red
+        <em>Suspended</em> badge appears when the venue lists the instrument as suspended.</td></tr>
+    <tr><td>Last trade</td><td>Price, quantity, which side was the aggressor, time, and the change
+        against the reference (prior close) price. The price flashes green or red on each
+        trade.</td></tr>
+    <tr><td>Statistics</td><td>Open, high, low, VWAP, volume, reference price, and the day's price
+        band.</td></tr>
+    <tr><td>Depth</td><td>Bids and asks by price level, best first: orders at the level, total
+        quantity (with a bar for its size), and price. Choose 5, 10 or 20 levels per side with
+        <strong>Levels</strong>; a note says how many more levels the book holds.</td></tr>
+    <tr><td>Footer</td><td>Board lot and currency, the last sequence number applied
+        (<code>RptSeq</code>), the request ID, any gaps and resyncs, and the time of the last
+        update.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>Cards arrange themselves to the width of the window — two or three per row on a laptop,
+one on a narrow screen. Updates appear as soon as they arrive, drawn at most about ten times
+a second so a busy market cannot overload the browser.</p>
+
+<p>Several people can watch the same symbol: FIXulator subscribes it once and shares it. Each
+user may watch up to <strong>10 symbols</strong> by default; an administrator can change that
+in <code>data/market-data.yaml</code> (see <a href="#data">Where your data lives</a>).</p>
+
+<div class="note">
+  <p>The venue ends every subscription when a session logs out. FIXulator subscribes your
+  symbols again by itself at the next logon, so you only need to press <strong>Connect</strong>.</p>
+</div>
+
 <h2 id="templates">Message templates</h2>
 
 <p><em>Admin → FIX Message Templates.</em> A template is a reusable message definition:
@@ -471,7 +547,8 @@ name, password, email, roles, active flag, a maximum number of concurrent sessio
   <thead><tr><th>Role</th><th>Can do</th></tr></thead>
   <tbody>
     <tr><td><strong>Tester</strong></td><td>Orders, trades, FIX activity, templates, dynamic
-        values, value mappings, compose and send messages.</td></tr>
+        values, value mappings, compose and send messages, and market data on the Market info
+        page.</td></tr>
     <tr><td><strong>Admin</strong></td><td>Everything a Tester can, plus FIX connections,
         user management, and system logs.</td></tr>
   </tbody>
@@ -511,6 +588,18 @@ application folder:</p>
 <p>Inside it, <code>data/</code> holds users, templates, dynamic values, value mappings,
 saved orders and trades; <code>logs/</code> holds the log files; and
 <code>fix-gateway.cfg</code> holds session configuration.</p>
+
+<p>Market data adds three things to <code>data/</code>:
+<code>market-watchlists.yaml</code> (each user's market data session and symbols),
+<code>market-data.yaml</code>, and a <code>dictionaries/</code> folder holding the FIX dictionary
+market data sessions use, which FIXulator writes itself. <code>market-data.yaml</code> holds
+the per-user symbol limit:</p>
+
+<pre><code>maxSymbolsPerUser: 10</code></pre>
+
+<p>Edit it and restart to change the limit. Lowering it never removes symbols someone already
+watches; it only stops them adding more. A one-off override is
+<code>-Dfixulator.marketdata.maxSymbolsPerUser=20</code>.</p>
 
 <p>One file there is about the app rather than your data: <code>data/desktop.yaml</code>
 records whether you ticked <em>Don't show this message again</em> on the first-run

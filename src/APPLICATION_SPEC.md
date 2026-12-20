@@ -4,7 +4,7 @@
 > before touching any code.  Update it whenever a significant feature is added
 > or changed.
 >
-> **Last updated:** 2026-08-11
+> **Last updated:** 2026-12-20
 
 ---
 
@@ -23,6 +23,12 @@ simulator**, running sessions as an initiator (dialling out) or an acceptor
 - Compose and send any arbitrary raw FIX message to the active session.
 - Template parameterised FIX messages with placeholders, user inputs,
   value-mapped derived fields, and enumeration dropdowns.
+- Receive market data — reference data, level-2 books, trades, statistics —
+  over FIX 5.0 SP2 market data sessions, on the Market info page.
+
+Every FIX session is either **order entry** or **market data**. Which code
+serves which is recorded in §19; read it before changing anything that touches
+sessions.
 
 ---
 
@@ -110,12 +116,19 @@ com.npsoftdev.fixsimulator
 └── plugins/
     ├── connection/                 — 1. FIX connections
     │   ├── api/       ConnectionService, MessageLogService, SessionFacade,
-    │   │              FixMessageListener
+    │   │              FixMessageListener, SessionPurpose
     │   ├── internal/  GatewayConnectionService, GatewayMessageLogService,
-    │   │              LiveSessionFacade
+    │   │              LiveSessionFacade, MarketDataDictionary
     │   ├── ui/        ConnectionManagementPage, FixActivityPage (+ .js),
     │   │              ComposeMessagePanel (+ .js)
     │   └── DefaultFixGatewayPlugin.java
+    │
+    ├── marketdata/                 — 6. market data (needs connection)
+    │   ├── api/       MarketDataService, SymbolSnapshot, Instrument, FeedState
+    │   ├── internal/  GatewayMarketDataService, SymbolBook, MarketDataMessages,
+    │   │              MdEntry, WatchlistStore, MarketDataSettings
+    │   ├── ui/        MarketInfoPage (+ .js/.css), MarketDataFeedResource
+    │   └── MarketDataPlugin.java
     │
     ├── order/                      — 2. orders + trades (needs connection)
     │   ├── api/       OrderService, TradeService
@@ -195,6 +208,9 @@ user may write to.
 | `trades-*.yaml` | Persisted trade maps per session | `GatewayOrderService` |
 | `messages-*.yaml` | Persisted message log per session | `GatewayMessageLogService` |
 | `desktop.yaml` | Tray/startup-notice preferences (per install, not per user) | `DesktopSettings` |
+| `market-watchlists.yaml` | Per-user market data session + watched symbols | `WatchlistStore` |
+| `market-data.yaml` | `maxSymbolsPerUser` (default 10); written with defaults on first start | `MarketDataSettings` |
+| `dictionaries/FIX50SP2-marketdata.xml` | Patched FIX 5.0 SP2 dictionary for market data sessions (generated) | `MarketDataDictionary` |
 
 **Gitignore rule:** `*.yaml` is ignored; `*.yaml.sample` is tracked.
 `src/fix-gateway.cfg` (written during tests) is also ignored.
@@ -206,6 +222,31 @@ user may write to.
 Stored in `fix-gateway.cfg` in the app home (or on the classpath as a fallback).
 Managed through the Connection Management page.  Uses QuickFIX/J
 `FileStoreFactory` so sequence numbers survive restarts.
+
+### Session purpose
+
+Every `[SESSION]` carries `SessionPurpose=ORDER_ENTRY` or `SessionPurpose=MARKET_DATA`
+(`connection/api/SessionPurpose`; QuickFIX/J ignores the key). A session without
+one predates market data: `DefaultFixGatewayPlugin.migrateSessionPurposes` marks it
+`ORDER_ENTRY` at startup and persists the file. The Connection Management page sets
+it through a *Purpose* dropdown; choosing *Market data* fixes the version to
+FIX 5.0 SP2 / `FIXT.1.1`.
+
+A market data session gets extra per-session settings from
+`applyMarketDataSettings` — order entry sessions are untouched:
+
+| Setting | Why |
+|---|---|
+| `UseDataDictionary=Y`, `TransportDataDictionary=FIXT11.xml`, `AppDataDictionary=<data>/dictionaries/FIX50SP2-marketdata.xml` | Without a dictionary QuickFIX/J cannot split repeating groups: each MD entry overwrites the last. |
+| `ValidateUnorderedGroupFields=N` | **Load-bearing.** SME's entry fields are not in dictionary order; with this on, QuickFIX/J stops parsing at the first such field and silently drops the rest of the message. |
+| `ValidateIncomingMessage=N`, `ValidateFieldsOutOfOrder=N`, `AllowUnknownMsgFields=Y`, … | SME puts body fields after groups and `LastUpdateTime` after the W entries — legal FIX that strict settings refuse. A simulator should show what the venue sent. |
+| `SLF4JLogIncomingMessageCategory=quickfixj.msg.incoming.marketdata` | Kept at WARN in `logback.xml`; set it to INFO to trace a feed. |
+
+`MarketDataDictionary` derives the dictionary at runtime from the `FIX50SP2.xml`
+inside quickfixj-core, adding `AggressorSide (2446)` to the W and X entry groups and
+`TradeID (1003)` to the W entry group. The stock dictionary lacks them, and an
+unknown entry field ends the group early — SME's integration notes warn about
+exactly this.
 
 ### Initiator and acceptor sessions
 
@@ -298,7 +339,8 @@ String       timezone        // IANA timezone ID, null = UTC
 
 **Roles:**
 - `Admin` — User Management, System Logs; implies Tester permissions.
-- `Tester` — FIX connections, orders, trades, templates, activity, compose.
+- `Tester` — FIX connections, orders, trades, templates, activity, compose,
+  market data (`VIEW_MARKET_DATA`).
 
 ---
 
@@ -514,10 +556,11 @@ per page.  Auto-refresh every 3 s.
 OVERVIEW
   Dashboard
 
-MONITORING
+FIX TESTING   (NavSection.MONITORING)
   Orders
   Trades
   FIX Activity
+  Market info
 
 ADMIN
   FIX Connections
@@ -533,6 +576,7 @@ Permission gating:
 - `View Manage FIX Connections` — Admin role
 - `View User Management` — Admin role
 - `View System Logs` — Admin role
+- `View Market Data` — Tester role (Market info page and its feed)
 
 ---
 
@@ -546,6 +590,10 @@ method.
 `DefaultOrderManagerPlugin` — wires `OrderService`, `TradeService`,
 `TemplateService`, `ValueMappingService`, `UserRepository`, `AuthService`,
 `LogFileService`; seeds built-in templates; restores persisted orders/trades/messages.
+`MarketDataPlugin` — wires `GatewayMarketDataService` as a `MARKET_DATA`
+listener on the gateway, exposes `MarketDataService`, mounts the feed resource.
+Registered after the order manager, whose `initialize` sets the `AuthService`
+the feed checks.
 
 ---
 
@@ -616,3 +664,88 @@ Two details that are load-bearing:
 `core` must not depend on a plugin — the dependency runs the other way.  Reads
 and writes are forgiving; the worst case of a failure is that the notice
 appears once more.
+
+---
+
+## 19. Order Entry vs Market Data
+
+Every FIX session has a `SessionPurpose`. Most of FIXulator predates market data
+and is **order entry** only; market data is a separate plugin. The gateway is the
+only place both meet. Keep this table current when adding anything that touches
+FIX sessions.
+
+| Area | Order entry | Market data | Shared |
+|---|---|---|---|
+| Session selection | Topbar switcher (`BasePage`, `FixSimulatorSession.activeSessionId`, `UserPreferencesService.lastActiveSession`, `restoreActiveSession`) — lists `ORDER_ENTRY` only | Market info page selector (`MarketDataService.selectSession`, saved in `market-watchlists.yaml`) — lists `MARKET_DATA` only | — |
+| Message handler | `DefaultOrderManagerPlugin.OrderManagerListener` → `GatewayOrderService`, `GatewayTradeService`, `OrderTradeCacheService` | `GatewayMarketDataService` | `DefaultFixGatewayPlugin` routes by `FixMessageListener.accepts(purpose)`; the default is order entry, so a listener written without thinking about purpose never sees market data |
+| Pages | Orders, Trades, FIX Activity, Compose panel, FIX Message Templates (session scopes list order entry sessions only) | Market info (`MarketInfoPage`, `MarketDataFeedResource`) | Dashboard (lists all sessions with a purpose badge), FIX Connections (Purpose column and field) |
+| Session settings | `UseDataDictionary=N`, as always | Patched FIX 5.0 SP2 dictionary + lenient validation (§5) | `buildPerSessionSettings` builds both |
+| Message log (FIX Activity) | Every message | Everything except `X` (incremental refresh), which would grow the in-memory log without bound; W/Y/y/x/V are kept | `GatewayMessageLogService` |
+| Persistence | `orders-*`, `trades-*`, `cache/` | `market-watchlists.yaml`, `market-data.yaml`, `dictionaries/` | `fix-gateway.cfg` (`SessionPurpose` per session), `fix-store/` |
+| Permission | `VIEW_SEND_MANAGE_ORDERS`, `VIEW_MANAGE_TRADES`, `VIEW_FIX_ACTIVITIES`, template permissions | `VIEW_MARKET_DATA` | `VIEW_MANAGE_FIX_CONNECTIONS` |
+
+---
+
+## 20. Market Data (Market info page)
+
+Implements the *SME Market Data Interface Specification (FIX 5.0 SP2), Draft 2*
+as a subscriber.
+
+### Flow
+1. Market data session logs on → `GatewayMarketDataService.onLogon` sends
+   `SecurityListRequest (x)` (`559=4`) and one `MarketDataRequest (V)` per watched
+   symbol: `263=1`, `264=0`, `265=1`, no `267` — full book, every entry type.
+   Asking for everything is what makes `RptSeq` a gap check.
+2. `SecurityList (y)` fragments are collected until `LastFragment=Y`; the result
+   feeds the symbol picker (`<datalist>`) and each card's reference data. Adding a
+   symbol the venue does not list is refused once the list is known.
+3. `W` replaces the symbol's `SymbolBook`; `X` entries are applied in order. An
+   entry whose `RptSeq` is at or below the last applied one is skipped (already in
+   the snapshot); a jump of more than 1 is a **gap**: unsubscribe, resubscribe
+   under a *new* MDReqID (so in-flight updates for the old one are ignored), state
+   `RESYNCING` until the new `W`.
+4. A `W` for a live book with no new request is SME resynchronising a slow
+   subscriber: counted as a resync, treated as any snapshot.
+5. `Y` → state `REJECTED` with the venue's text. Logout → `DISCONNECTED`, last
+   state kept on screen; every symbol is resubscribed at the next logon.
+
+### Subscriptions are shared, watchlists are per user
+A symbol is subscribed once per session — one MDReqID — however many users watch
+it, and unsubscribed when the last watcher removes it or switches session.
+Watchlists persist across sign-out and restarts. `maxSymbolsPerUser`
+(`market-data.yaml`, default 10, `-Dfixulator.marketdata.maxSymbolsPerUser`
+overrides) is a **soft** limit: it refuses additions but never removes symbols.
+
+### Getting updates to the browser fast
+Wicket Ajax timers lock and serialise the page on every request — fine every few
+seconds, too heavy many times a second. So the cards are drawn by
+`MarketInfoPage.js` from `MarketDataFeedResource`, a plain JSON resource mounted at
+`/market-info-feed` that touches no page:
+
+- **Long polling.** The browser sends the version it holds (`since`); the request
+  waits (≤20 s, rechecking session status each second) until something it shows
+  changes, so updates appear immediately with no traffic in between.
+- **Deltas, coalesced.** Each answer carries only the symbols whose
+  `SymbolSnapshot.version` exceeds `since`, each at its *latest* state; a burst of
+  updates collapses into one answer instead of queueing.
+- **Bounded redraws.** Requests are ≥100 ms apart (≤10 redraws/s); drawing waits
+  for `requestAnimationFrame` and writes only cells whose text changed. A hidden
+  tab polls every 2 s without waiting.
+- **Bounded server threads.** A user may hold 4 waiting requests; more answer at once.
+
+Actions (session select, subscribe, connect/disconnect) are ordinary Wicket Ajax
+components; removing a symbol is an `AbstractDefaultAjaxBehavior` the script calls
+with `Wicket.Ajax.get`. The page never captures a service reference.
+
+### Threading
+Feed messages arrive on QuickFIX/J threads, page reads and watchlist changes on
+web threads. Each session's state is guarded by its own monitor, watchlists by
+`watchLock` (never taken while holding a session monitor). Outbound requests go
+through one ordered sender thread, so a QuickFIX/J callback never blocks on a
+send.
+
+### Not implemented (not published by SME yet)
+Trading status (`SecurityStatus (f)`), auctions, official close, trade count.
+Change versus reference is computed by FIXulator from the last trade and the
+reference price.
+

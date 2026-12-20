@@ -2,7 +2,10 @@ package com.npsoftdev.fixsimulator.plugins.connection;
 
 import com.npsoftdev.fixsimulator.core.AppHome;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.NewSessionRequest;
+import com.npsoftdev.fixsimulator.plugins.connection.api.FixMessageListener;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 import com.npsoftdev.fixsimulator.plugins.connection.api.SessionStartException;
+import com.npsoftdev.fixsimulator.plugins.connection.internal.MarketDataDictionary;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -385,6 +388,166 @@ class DefaultFixGatewayPluginTest {
                  + "ConnectionType=initiator\nSocketConnectHost=localhost\nSocketConnectPort=9876\n"
                  + "DefaultApplVerID=9\n";
         }
+    }
+
+    // ── Session purpose ──────────────────────────────────────────────────────
+
+    /**
+     * Every session is either order entry or market data. The purpose is saved in
+     * {@code fix-gateway.cfg}, routes the session's messages to the right handler,
+     * and gives a market data session the dictionary it needs to parse its feed.
+     */
+    @Nested
+    class SessionPurposes {
+
+        @TempDir
+        Path tempDir;
+
+        private final NewSessionRequest marketData = new NewSessionRequest(
+                "Initiator", "FIX.5.0SP2", "FIXT.1.1", "MD_CLIENT1", "SME",
+                "localhost", 9879, 30, true, SessionPurpose.MARKET_DATA);
+
+        @Test
+        void requestWithoutPurpose_isOrderEntry() {
+            NewSessionRequest req = new NewSessionRequest(
+                    "Initiator", "FIX.4.4", "FIX.4.4", "S", "T", "localhost", 9876, 30, true);
+            assertEquals(SessionPurpose.ORDER_ENTRY, req.purpose());
+        }
+
+        @Test
+        void orderEntrySession_keepsParsingWithoutADictionary() throws ConfigError {
+            NewSessionRequest req = new NewSessionRequest(
+                    "Initiator", "FIX.4.4", "FIX.4.4", "S", "T", "localhost", 9876, 30, true);
+
+            SessionSettings s = DefaultFixGatewayPlugin.buildPerSessionSettings(req, tempDir.resolve("fix-store"));
+            SessionID sid = sessionId(s);
+
+            assertEquals("ORDER_ENTRY", s.getString(sid, SessionPurpose.SETTING_KEY));
+            assertEquals("N", s.getString(sid, "UseDataDictionary"));
+            assertFalse(Files.exists(tempDir.resolve(DefaultFixGatewayPlugin.DICTIONARY_DIR)));
+        }
+
+        @Test
+        void marketDataSession_parsesWithThePatchedDictionaryAndLenientGroupOrder() throws Exception {
+            SessionSettings s = DefaultFixGatewayPlugin.buildPerSessionSettings(marketData, tempDir.resolve("fix-store"));
+            SessionID sid = sessionId(s);
+
+            assertEquals("MARKET_DATA", s.getString(sid, SessionPurpose.SETTING_KEY));
+            assertEquals("Y", s.getString(sid, "UseDataDictionary"));
+            assertEquals("FIXT11.xml", s.getString(sid, "TransportDataDictionary"));
+            Path dictionary = Paths.get(s.getString(sid, "AppDataDictionary"));
+            assertEquals(tempDir.resolve(DefaultFixGatewayPlugin.DICTIONARY_DIR)
+                    .resolve(MarketDataDictionary.FILE_NAME), dictionary);
+            assertTrue(Files.exists(dictionary));
+            assertEquals("N", s.getString(sid, "ValidateUnorderedGroupFields"),
+                    "with it on, QuickFIX/J drops everything after SME's first reordered entry field");
+            assertEquals("N", s.getString(sid, "ValidateIncomingMessage"));
+            assertEquals("9", s.getString(sid, "DefaultApplVerID"));
+        }
+
+        @Test
+        void marketDataSession_onFix44_isRefused() {
+            NewSessionRequest fix44 = new NewSessionRequest("Initiator", "FIX.4.4", "FIX.4.4",
+                    "MD_CLIENT1", "SME", "localhost", 9879, 30, true, SessionPurpose.MARKET_DATA);
+
+            ConfigError e = assertThrows(ConfigError.class,
+                    () -> DefaultFixGatewayPlugin.buildPerSessionSettings(fix44, tempDir.resolve("fix-store")));
+            assertTrue(e.getMessage().contains("FIXT.1.1"), e.getMessage());
+        }
+
+        @Test
+        void purposeFromConfig_reachesTheSessionConnectorSettings() throws Exception {
+            DefaultFixGatewayPlugin plugin = pluginWithDefaults(
+                    "FileStorePath=" + tempDir.resolve("fix-store").toAbsolutePath() + "\n",
+                    mdSession());
+
+            SessionSettings s = plugin.buildPerSessionSettings(new SessionID("FIXT.1.1", "MD_CLIENT1", "SME"));
+
+            assertEquals("MARKET_DATA", s.getString(sessionId(s), SessionPurpose.SETTING_KEY));
+            assertEquals("Y", s.getString(sessionId(s), "UseDataDictionary"));
+        }
+
+        @Test
+        void startup_marksSessionsWithoutAPurposeAsOrderEntry_andSavesIt() throws Exception {
+            Path cfgPath = tempDir.resolve("fix-gateway.cfg");
+            DefaultFixGatewayPlugin plugin = pluginWithDefaults(cfgPath, "",
+                    "[SESSION]\nBeginString=FIX.4.4\nSenderCompID=OLD\nTargetCompID=EX\n"
+                  + "ConnectionType=initiator\nSocketConnectPort=9876\n\n" + mdSession());
+
+            assertEquals(1, plugin.migrateSessionPurposes(), "only the session without a purpose changes");
+            plugin.persistSettings();
+
+            SessionSettings reloaded = new SessionSettings(Files.newInputStream(cfgPath));
+            assertEquals("ORDER_ENTRY", reloaded.getString(
+                    new SessionID("FIX.4.4", "OLD", "EX"), SessionPurpose.SETTING_KEY));
+            assertEquals("MARKET_DATA", reloaded.getString(
+                    new SessionID("FIXT.1.1", "MD_CLIENT1", "SME"), SessionPurpose.SETTING_KEY));
+            assertEquals(0, plugin.migrateSessionPurposes(), "a second start changes nothing");
+        }
+
+        @Test
+        void messages_reachOnlyTheListenersForTheSessionsPurpose() throws Exception {
+            DefaultFixGatewayPlugin plugin = pluginWithSessions(null,
+                    "[SESSION]\nBeginString=FIX.4.4\nSenderCompID=OE\nTargetCompID=EX\n"
+                  + "ConnectionType=initiator\nSocketConnectPort=9876\n\n" + mdSession());
+            SessionID oe = new SessionID("FIX.4.4", "OE", "EX");
+            SessionID md = new SessionID("FIXT.1.1", "MD_CLIENT1", "SME");
+
+            RecordingListener orders = new RecordingListener(null);
+            RecordingListener marketData = new RecordingListener(SessionPurpose.MARKET_DATA);
+            plugin.addMessageListener(orders);
+            plugin.addMessageListener(marketData);
+
+            plugin.fromApp(message("8"), oe);
+            plugin.fromApp(message("X"), md);
+            plugin.onLogon(md);
+            plugin.onLogout(oe);
+
+            assertEquals(List.of("in:" + oe, "logout:" + oe), orders.events,
+                    "a listener that does not say otherwise is an order entry handler");
+            assertEquals(List.of("in:" + md, "logon:" + md), marketData.events);
+        }
+
+        @Test
+        void incrementalRefresh_isNotKeptInTheMessageLog_butOtherMarketDataMessagesAre() throws Exception {
+            DefaultFixGatewayPlugin plugin = pluginWithSessions(null, mdSession());
+            SessionID md = new SessionID("FIXT.1.1", "MD_CLIENT1", "SME");
+
+            plugin.fromApp(message("X"), md);
+            plugin.fromApp(message("W"), md);
+
+            var log = plugin.getMessageLogService().getMessages(md.toString());
+            assertEquals(1, log.size(), "a feed's every update would grow the log without bound");
+            assertEquals("W", log.get(0).msgType());
+        }
+
+        private String mdSession() {
+            return "[SESSION]\nBeginString=FIXT.1.1\nSenderCompID=MD_CLIENT1\nTargetCompID=SME\n"
+                 + "ConnectionType=initiator\nSocketConnectHost=localhost\nSocketConnectPort=9879\n"
+                 + "DefaultApplVerID=9\nSessionPurpose=MARKET_DATA\n";
+        }
+
+        private quickfix.Message message(String msgType) {
+            quickfix.Message m = new quickfix.Message();
+            m.getHeader().setString(35, msgType);
+            return m;
+        }
+    }
+
+    /** Records the calls it receives; accepts one purpose, or the default when null. */
+    private static final class RecordingListener implements FixMessageListener {
+        final List<String> events = new java.util.ArrayList<>();
+        private final SessionPurpose purpose;
+
+        RecordingListener(SessionPurpose purpose) { this.purpose = purpose; }
+
+        @Override public boolean accepts(SessionPurpose p) {
+            return purpose == null ? FixMessageListener.super.accepts(p) : p == purpose;
+        }
+        @Override public void onInbound(SessionID sid, quickfix.Message m) { events.add("in:" + sid); }
+        @Override public void onOutbound(SessionID sid, quickfix.Message m) { events.add("out:" + sid); }
+        @Override public void onLogon(SessionID sid) { events.add("logon:" + sid); }
+        @Override public void onLogout(SessionID sid) { events.add("logout:" + sid); }
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

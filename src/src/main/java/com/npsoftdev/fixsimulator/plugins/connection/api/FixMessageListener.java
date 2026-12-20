@@ -13,7 +13,7 @@ import quickfix.SessionID;
  * {@code toApp} / {@code fromApp} callbacks, so implementations must be
  * thread-safe.</p>
  *
- * <p>Both methods have default no-op implementations — override only what you need.</p>
+ * <p>Every method has a default implementation — override only what you need.</p>
  */
 public interface FixMessageListener {
 
@@ -22,4 +22,22 @@ public interface FixMessageListener {
 
     /** Called after every inbound application-level message ({@code fromApp}). */
     default void onInbound(SessionID sessionID, Message message) {}
+
+    /** Called when a session this listener {@link #accepts accepts} logs on. */
+    default void onLogon(SessionID sessionID) {}
+
+    /** Called when a session this listener {@link #accepts accepts} logs out or drops. */
+    default void onLogout(SessionID sessionID) {}
+
+    /**
+     * Whether this listener handles sessions of {@code purpose}. The gateway calls
+     * no other method of a listener for a session it does not accept.
+     *
+     * <p>Defaults to order entry only: every listener written before market data
+     * existed is an order entry handler, and must not see — or, like the order
+     * cache, write a file for — every incremental refresh of a market data feed.</p>
+     */
+    default boolean accepts(SessionPurpose purpose) {
+        return purpose == SessionPurpose.ORDER_ENTRY;
+    }
 }

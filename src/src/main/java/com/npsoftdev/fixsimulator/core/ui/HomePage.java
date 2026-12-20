@@ -3,6 +3,7 @@ package com.npsoftdev.fixsimulator.core.ui;
 import com.npsoftdev.fixsimulator.core.FixSimulatorApplication;
 import com.npsoftdev.fixsimulator.core.FixSimulatorSession;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService.SessionDetails;
 import com.npsoftdev.fixsimulator.plugins.connection.api.MessageLogService;
 import com.npsoftdev.fixsimulator.plugins.connection.api.MessageLogService.LogEntry;
@@ -120,6 +121,11 @@ public class HomePage extends BasePage {
                         "badge " + ("initiator".equalsIgnoreCase(sd.connectionType())
                                 ? "bg-secondary" : "bg-dark")));
                 item.add(connType);
+
+                Label purpose = new Label("connPurpose", sd.purpose().label());
+                purpose.add(AttributeModifier.replace("class", "badge "
+                        + (sd.purpose() == SessionPurpose.MARKET_DATA ? "text-bg-info" : "text-bg-primary")));
+                item.add(purpose);
 
                 Label statusBadge = new Label("connStatus", sd.status());
                 statusBadge.add(AttributeModifier.replace("class",

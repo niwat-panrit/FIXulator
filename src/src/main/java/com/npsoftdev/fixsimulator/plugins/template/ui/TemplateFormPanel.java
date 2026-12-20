@@ -2,6 +2,7 @@ package com.npsoftdev.fixsimulator.plugins.template.ui;
 
 import com.npsoftdev.fixsimulator.core.FixSimulatorApplication;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 import com.npsoftdev.fixsimulator.plugins.template.api.FieldSpec;
 import com.npsoftdev.fixsimulator.plugins.template.api.FieldValue;
 import com.npsoftdev.fixsimulator.plugins.template.api.FixMessageTemplate;
@@ -409,11 +410,15 @@ public class TemplateFormPanel extends Panel {
         return ((FixSimulatorApplication) Application.get()).getTemplateService();
     }
 
-    /** Returns all registered FIX session IDs, sorted, for use as checkbox choices. */
+    /**
+     * Returns the order entry session IDs, sorted, for use as checkbox choices.
+     * Templates build orders, so a market data session is never a scope.
+     */
     static List<String> availableSessionIds() {
         ConnectionService cs = ((FixSimulatorApplication) Application.get()).getConnectionService();
         if (cs == null) return List.of();
-        List<String> ids = new ArrayList<>(cs.listSessionIds());
+        List<String> ids = new ArrayList<>(cs.listSessions(SessionPurpose.ORDER_ENTRY).stream()
+                .map(ConnectionService.SessionDetails::sessionId).toList());
         Collections.sort(ids);
         return ids;
     }

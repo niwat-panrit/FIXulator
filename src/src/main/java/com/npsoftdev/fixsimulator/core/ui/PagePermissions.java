@@ -1,5 +1,6 @@
 package com.npsoftdev.fixsimulator.core.ui;
 
+import com.npsoftdev.fixsimulator.plugins.marketdata.ui.MarketInfoPage;
 import com.npsoftdev.fixsimulator.plugins.user.api.Permission;
 
 import java.util.HashMap;
@@ -36,6 +37,7 @@ public final class PagePermissions {
         REQUIRED.put(FixMessageTemplateFormPage.class, Permission.USE_VIEW_MANAGE_FIX_TEMPLATES);
         REQUIRED.put(DynamicValuesPage.class,         Permission.USE_VIEW_MANAGE_DYNAMIC_VALUES);
         REQUIRED.put(ValueMappingsPage.class,         Permission.USE_VIEW_MANAGE_VALUE_MAPPINGS);
+        REQUIRED.put(MarketInfoPage.class,            Permission.VIEW_MARKET_DATA);
         // HomePage → null (no specific permission required, any authenticated user)
     }
 

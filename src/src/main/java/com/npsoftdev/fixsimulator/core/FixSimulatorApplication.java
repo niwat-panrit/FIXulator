@@ -19,6 +19,10 @@ import com.npsoftdev.fixsimulator.plugins.order.DefaultOrderManagerPlugin;
 import com.npsoftdev.fixsimulator.core.plugin.NavSection;
 import com.npsoftdev.fixsimulator.core.plugin.PluginRegistry;
 import com.npsoftdev.fixsimulator.plugins.connection.api.ConnectionService;
+import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
+import com.npsoftdev.fixsimulator.plugins.marketdata.MarketDataPlugin;
+import com.npsoftdev.fixsimulator.plugins.marketdata.api.MarketDataService;
+import com.npsoftdev.fixsimulator.plugins.marketdata.ui.MarketInfoPage;
 import com.npsoftdev.fixsimulator.core.logging.LogFileService;
 import com.npsoftdev.fixsimulator.plugins.connection.api.MessageLogService;
 import com.npsoftdev.fixsimulator.plugins.order.api.OrderService;
@@ -87,6 +91,7 @@ public class FixSimulatorApplication extends WebApplication {
     private RememberMeService       rememberMeService;
     private UserPreferencesService  userPreferencesService;
     private LogFileService          logFileService;
+    private MarketDataService       marketDataService;
 
     // ── WebApplication ────────────────────────────────────────────────────────
 
@@ -259,6 +264,7 @@ public class FixSimulatorApplication extends WebApplication {
     public RememberMeService       getRememberMeService()       { return rememberMeService; }
     public UserPreferencesService  getUserPreferencesService()  { return userPreferencesService; }
     public LogFileService          getLogFileService()          { return logFileService; }
+    public MarketDataService       getMarketDataService()       { return marketDataService; }
 
     /**
      * Restores the user's last-selected FIX session into {@code session}.
@@ -273,7 +279,7 @@ public class FixSimulatorApplication extends WebApplication {
         if (prefs == null || cs == null) return;
 
         prefs.getLastActiveSession(username).ifPresent(savedId -> {
-            Set<String> knownIds = cs.listSessions().stream()
+            Set<String> knownIds = cs.listSessions(SessionPurpose.ORDER_ENTRY).stream()
                     .map(sd -> sd.sessionId())
                     .collect(Collectors.toSet());
             if (knownIds.contains(savedId)) {
@@ -303,6 +309,8 @@ public class FixSimulatorApplication extends WebApplication {
     public void setAuthService(AuthService as)                     { this.authService = as; }
     /** Called by {@link DefaultOrderManagerPlugin#initialize}. */
     public void setLogFileService(LogFileService lfs)              { this.logFileService = lfs; }
+    /** Called by {@link MarketDataPlugin#initialize}. */
+    public void setMarketDataService(MarketDataService mds)        { this.marketDataService = mds; }
 
     // ── Plugin registration ───────────────────────────────────────────────────
 
@@ -332,6 +340,11 @@ public class FixSimulatorApplication extends WebApplication {
         pluginRegistry.register(new DefaultFixGatewayPlugin(
                 "fix-activity", "FIX Activity", "bi-activity",
                 NavSection.MONITORING, FixActivityPage.class));
+        // Market data: consumes MARKET_DATA sessions only; order entry is untouched.
+        pluginRegistry.register(new MarketDataPlugin(
+                "market-info", "Market info", "bi-graph-up-arrow",
+                NavSection.MONITORING, MarketInfoPage.class,
+                gateway, resolveDataDirectory()));
         pluginRegistry.register(new DefaultFixGatewayPlugin(
                 "fix-message-templates", "FIX Message Templates", "bi-layout-text-window-reverse",
                 NavSection.ADMIN, FixMessageTemplatesPage.class));

@@ -26,6 +26,7 @@
                 <thead class="table-dark">
                     <tr>
                         <th>Name</th>
+                        <th>Purpose</th>
                         <th>Session Type</th>
                         <th>FIX Ver.</th>
                         <th>SenderCompID</th>
@@ -41,7 +42,7 @@
                 <tbody wicket:id="tableBody">
                     <!-- Empty-state row -->
                     <tr wicket:id="noSessionsRow">
-                        <td colspan="11" class="text-center text-muted py-3">
+                        <td colspan="12" class="text-center text-muted py-3">
                             No FIX sessions configured. Click <strong>Add Connection</strong> to get started.
                         </td>
                     </tr>
@@ -49,6 +50,7 @@
                     <!-- One row per configured session -->
                     <tr wicket:id="sessionRows">
                         <td class="fw-semibold"><span wicket:id="name">[name]</span></td>
+                        <td><span wicket:id="purposeBadge">[purpose]</span></td>
                         <td><span wicket:id="connectionTypeBadge">[type]</span></td>
                         <td><span wicket:id="fixVersion">[ver]</span></td>
                         <td class="font-monospace"><span wicket:id="senderCompID">[sender]</span></td>
@@ -91,6 +93,15 @@
                 <form wicket:id="addSessionForm">
                     <div class="modal-body">
                         <div class="row g-3">
+                            <div class="col-12">
+                                <label class="form-label">Purpose</label>
+                                <select wicket:id="purpose" class="form-select form-select-sm"></select>
+                                <div class="form-text">
+                                    <strong>Order entry</strong> sessions drive Orders, Trades, FIX Activity and the
+                                    topbar session switcher. <strong>Market data</strong> sessions feed the
+                                    Market info page and always use FIX 5.0 SP2 over FIXT.1.1.
+                                </div>
+                            </div>
                             <div class="col-4">
                                 <label class="form-label">Session Type</label>
                                 <select wicket:id="connectionType" class="form-select form-select-sm"></select>
