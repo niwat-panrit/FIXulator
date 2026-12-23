@@ -350,6 +350,178 @@ class GatewayMarketDataServiceTest {
         }
     }
 
+    /**
+     * Trading status arrives with the market data subscription: an f after each
+     * W, then one per change, all carrying the subscription's MDReqID.
+     */
+    @Nested
+    class TradingPhases {
+
+        private String reqId;
+
+        @BeforeEach
+        void subscribePtt() throws FieldNotFound {
+            svc.selectSession("tester", MD.toString());
+            svc.addSymbol("tester", "PTT");
+            logon(MD);
+            reqId = sent.get(1).getString(262);
+            sent.clear();
+        }
+
+        @Test
+        void noSecurityStatusRequest_isSent() {
+            assertTrue(sent.isEmpty());
+            svc.addSymbol("tester", "AOT");
+            assertEquals(List.of("V"), types(sent), "the MarketDataRequest brings the status with it");
+        }
+
+        @Test
+        void snapshot_givesTheStatusCode_andTheFollowingStatusGivesThePhase() {
+            feed(SmeFixtures.W_PTT);
+            var status = snapshot("PTT").tradingStatus();
+            assertEquals("17", status.statusCode(), "from MDSecurityTradingStatus in the W");
+            assertNull(status.phaseId(), "the phase comes with the f");
+            assertEquals("20261223", snapshot("PTT").tradeDate());
+
+            feed(SmeFixtures.F_OPEN1);
+            status = snapshot("PTT").tradingStatus();
+            assertEquals("OPEN1", status.phaseId());
+            assertEquals("Open1", status.displayName());
+            assertEquals("3", status.sessionSubId());
+        }
+
+        @Test
+        void phaseChanges_replaceTheHeldPhase() {
+            feed(SmeFixtures.W_PTT);
+            feed(SmeFixtures.F_OPEN1);
+            long before = snapshot("PTT").version();
+
+            feed(SmeFixtures.F_PRE_CLOSE);
+
+            SymbolSnapshot s = snapshot("PTT");
+            assertEquals("PRE_CLOSE", s.tradingStatus().phaseId());
+            assertEquals("21", s.tradingStatus().statusCode());
+            assertTrue(s.version() > before, "the page redraws the card");
+        }
+
+        @Test
+        void newBusinessDay_isNotCountedAsAResync() {
+            feed(SmeFixtures.W_PTT);
+            feed(SmeFixtures.F_OPEN1);
+            feed(SmeFixtures.F_CLOSED);
+
+            feed(SmeFixtures.W_PTT_NEXT_DAY);
+            SymbolSnapshot s = snapshot("PTT");
+            assertEquals(0, s.resyncs());
+            assertEquals("20261224", s.tradeDate());
+            assertEquals("18", s.tradingStatus().statusCode());
+
+            feed(SmeFixtures.F_CLOSED_NEXT_DAY);
+            assertEquals("CLOSED", snapshot("PTT").tradingStatus().phaseId());
+            assertEquals("20261224", snapshot("PTT").tradingStatus().tradeDate());
+        }
+
+        @Test
+        void snapshotWithTheSameStatus_keepsTheKnownPhase() {
+            feed(SmeFixtures.W_PTT);
+            feed(SmeFixtures.F_OPEN1);
+
+            feed(SmeFixtures.W_PTT);   // a resync W, still status 17
+
+            assertEquals("OPEN1", snapshot("PTT").tradingStatus().phaseId());
+            assertEquals(1, snapshot("PTT").resyncs());
+        }
+
+        @Test
+        void statusForAReplacedSubscription_isIgnored() {
+            feed(SmeFixtures.W_PTT);
+            feed(SmeFixtures.F_OPEN1);
+
+            svc.onInbound(MD, SmeFixtures.parse(SmeFixtures.withStatusReqId(SmeFixtures.F_PRE_CLOSE, "OLD-ID")));
+
+            assertEquals("OPEN1", snapshot("PTT").tradingStatus().phaseId());
+        }
+
+        @Test
+        void auction_isShownWhileItLasts() {
+            feed(SmeFixtures.W_PTT);   // RptSeq 0
+            feed("8=FIXT.1.1|9=0|35=X|34=11|49=SME|52=20261220-15:24:03.587|56=MD_CLIENT1|1128=9|262=PTT1"
+                    + "|268=1|279=0|269=0|55=PTT|270=35.00|271=1000|346=1|83=1|10=000|");
+            feed(SmeFixtures.X_AUCTION_CROSS);
+            feed(SmeFixtures.X_AUCTION_CHANGE);
+
+            SymbolSnapshot s = snapshot("PTT");
+            assertEquals(new SymbolSnapshot.Auction("35.00", 600L, 600L, 'P'), s.auction());
+            assertEquals(0, s.gaps(), "auction entries are part of the RptSeq sequence");
+        }
+
+        private void feed(String raw) {
+            String withReq = SmeFixtures.withReqId(raw, reqId);
+            if (withReq.contains("|324=")) withReq = SmeFixtures.withStatusReqId(withReq, reqId);
+            svc.onInbound(MD, SmeFixtures.parse(withReq));
+        }
+
+        private SymbolSnapshot snapshot(String symbol) {
+            return svc.getSnapshot(MD.toString(), symbol, 10).orElseThrow();
+        }
+    }
+
+    /** Reference data: subscribed, so the venue resends the list when it changes. */
+    @Nested
+    class ReferenceData {
+
+        @BeforeEach
+        void logOn() {
+            svc.selectSession("tester", MD.toString());
+            logon(MD);
+        }
+
+        @Test
+        void logon_subscribesToReferenceDataUpdates() {
+            assertEquals("1", MarketDataMessages.str(sent.get(0), 263));
+        }
+
+        @Test
+        void aLaterList_replacesTheInstruments() {
+            answerSecurityList(MD, SmeFixtures.Y_ADVANC);
+            assertEquals("210.00", svc.getInstruments(MD.toString()).get(0).referencePrice());
+
+            // The next business day: a new response with a new reference price and band.
+            answerSecurityList(MD, SmeFixtures.Y_ADVANC.replace("|322=2|", "|322=7|")
+                    .replace("1150=210.00", "1150=214.00"));
+
+            assertEquals(1, svc.getInstruments(MD.toString()).size());
+            assertEquals("214.00", svc.getInstruments(MD.toString()).get(0).referencePrice());
+        }
+
+        @Test
+        void fragments_areCollectedPerResponse() {
+            String first = SmeFixtures.Y_ADVANC.replace("|893=Y|", "|893=N|").replace("|393=1|", "|393=2|");
+            String second = SmeFixtures.Y_ADVANC.replace("55=ADVANC|48=1005", "55=AOT|48=1002")
+                    .replace("|393=1|", "|393=2|");
+
+            answerSecurityList(MD, first);
+            assertTrue(svc.getInstruments(MD.toString()).isEmpty(), "nothing until the last fragment");
+            answerSecurityList(MD, second);
+
+            assertEquals(List.of("ADVANC", "AOT"), svc.getInstruments(MD.toString()).stream()
+                    .map(i -> i.symbol()).toList());
+        }
+
+        @Test
+        void venueWithoutUpdates_getsAOneOffRequestInstead() {
+            sent.clear();
+            answerSecurityList(MD, SmeFixtures.Y_REFUSED.replace("|560=2|1607=1|", "|560=1|1607=3|"));
+
+            assertEquals(List.of("x"), types(sent));
+            assertNull(MarketDataMessages.str(sent.get(0), 263), "a snapshot this time");
+            String secondId = MarketDataMessages.str(sent.get(0), 320);
+            svc.onInbound(MD, SmeFixtures.parse(SmeFixtures.withSecurityReqId(SmeFixtures.Y_ADVANC, secondId)));
+
+            assertEquals(1, svc.getInstruments(MD.toString()).size());
+        }
+    }
+
     @Nested
     class Waiting {
 

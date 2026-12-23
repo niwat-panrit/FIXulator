@@ -43,12 +43,20 @@ class MarketDataMessagesTest {
         }
 
         @Test
-        void securityListRequest_asksForAllInstruments() {
-            String fix = MarketDataMessages.securityListRequest("FXL-SL-1").toString();
+        void securityListRequest_asksForAllInstrumentsAndForUpdates() {
+            String fix = MarketDataMessages.securityListRequest("FXL-SL-1", true).toString();
 
             assertTrue(fix.contains("\u000135=x\u0001"), fix);
             assertTrue(fix.contains("\u0001320=FXL-SL-1\u0001"), fix);
             assertTrue(fix.contains("\u0001559=4\u0001"), fix);
+            assertTrue(fix.contains("\u0001263=1\u0001"), "the list again whenever reference data changes: " + fix);
+        }
+
+        @Test
+        void securityListRequest_withoutUpdates_isASnapshot() {
+            String fix = MarketDataMessages.securityListRequest("FXL-SL-1", false).toString();
+
+            assertFalse(fix.contains("\u0001263="), "absent means snapshot: " + fix);
         }
     }
 
@@ -121,6 +129,61 @@ class MarketDataMessagesTest {
             // Body fields after the group: the response's identity and completeness.
             assertEquals("ONE1", MarketDataMessages.str(y, MarketDataMessages.SECURITY_REQ_ID));
             assertEquals("Y", MarketDataMessages.str(y, MarketDataMessages.LAST_FRAGMENT));
+        }
+
+        @Test
+        void auctionEntries_carryIndicativePriceAndImbalanceSide() {
+            List<MdEntry> entries = MarketDataMessages.entries(SmeFixtures.parse(SmeFixtures.X_AUCTION_CROSS));
+
+            assertEquals(3, entries.size());
+            MdEntry indicative = entries.get(1);
+            assertEquals(MdEntry.AUCTION_PRICE, indicative.type());
+            assertEquals("35.00", indicative.priceText());
+            assertEquals(600L, indicative.size());
+            MdEntry imbalance = entries.get(2);
+            assertEquals(MdEntry.IMBALANCE, imbalance.type());
+            assertEquals(400L, imbalance.size());
+            assertEquals('P', imbalance.tradeCondition(), "more buyers");
+            assertEquals(4L, imbalance.rptSeq());
+        }
+
+        @Test
+        void snapshot_carriesTradeDateAndTradingStatusInItsBody() {
+            Message w = SmeFixtures.parse(SmeFixtures.W_PTT);
+
+            assertEquals("20261223", MarketDataMessages.str(w, MarketDataMessages.TRADE_DATE));
+            assertEquals("17", MarketDataMessages.str(w, MarketDataMessages.MD_SECURITY_TRADING_STATUS));
+            assertEquals(1, MarketDataMessages.entries(w).size());
+        }
+
+        @Test
+        void securityStatus_splitsThePhaseIdFromItsTitle() {
+            Message f = SmeFixtures.parse(SmeFixtures.F_PRE_CLOSE);
+            Instant t = Instant.parse("2026-12-23T03:21:40.901Z");
+
+            var status = MarketDataMessages.tradingStatus(f, t);
+
+            assertEquals("PRE_CLOSE", status.phaseId());
+            assertEquals("Pre-Close", status.phaseTitle());
+            assertEquals("21", status.statusCode());
+            assertEquals("Pre-open (call auction)", status.statusLabel());
+            assertEquals("4", status.sessionSubId());
+            assertEquals("Closing auction", status.sessionLabel());
+            assertEquals("20261223", status.tradeDate());
+            assertEquals(t, status.time());
+            assertEquals("PTT1", MarketDataMessages.str(f, MarketDataMessages.SECURITY_STATUS_REQ_ID));
+        }
+
+        @Test
+        void securityStatusError_keepsTheReasonAsTitle() {
+            Message f = SmeFixtures.parse("8=FIXT.1.1|9=0|35=f|34=3|49=SME|52=20261223-03:21:27.132|56=MD_CLIENT1|1128=9"
+                    + "|58=Unknown symbol NOPE|324=ST9|326=20|10=000|");
+
+            var status = MarketDataMessages.tradingStatus(f, Instant.EPOCH);
+
+            assertNull(status.phaseId());
+            assertEquals("Unknown symbol NOPE", status.phaseTitle());
+            assertEquals("20", status.statusCode());
         }
 
         @Test

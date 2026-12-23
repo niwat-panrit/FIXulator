@@ -6,6 +6,7 @@ import com.npsoftdev.fixsimulator.plugins.marketdata.api.FeedState;
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.Instrument;
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.MarketDataService;
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.SymbolSnapshot;
+import com.npsoftdev.fixsimulator.plugins.marketdata.api.TradingStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import quickfix.Message;
@@ -44,7 +45,13 @@ import java.util.regex.Pattern;
  * every user who selected that session; each is subscribed once, with its own
  * {@code MDReqID}, however many users watch it. SME ends every subscription at
  * logout, so all of a session's symbols are subscribed again at each logon,
- * after a {@code SecurityListRequest} for its reference data.</p>
+ * after a {@code SecurityListRequest} for its reference data, which also asks
+ * for the list again whenever reference data changes.</p>
+ *
+ * <p>The {@code MarketDataRequest} is the only subscription a symbol needs: SME
+ * follows each snapshot with the symbol's {@code SecurityStatus (f)} and sends
+ * another whenever its trading phase changes, so no
+ * {@code SecurityStatusRequest (e)} is sent.</p>
  *
  * <h2>Threading</h2>
  * <p>Feed messages arrive on QuickFIX/J threads; watchlist changes and page
@@ -79,6 +86,8 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
         int resyncs;
         Instant lastUpdate;
         long version;
+        TradingStatus tradingStatus;
+        String tradeDate;
 
         Feed(String symbol) {
             this.symbol = symbol;
@@ -91,7 +100,12 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
         final Map<String, Instrument> instruments = new TreeMap<>();
         long instrumentsVersion;
         String instrumentsStatus = "Reference data is requested when the session logs on.";
-        String pendingSecurityReqId;
+        /** SecurityReqID whose answers are accepted; null when none is outstanding. */
+        String securityReqId;
+        /** Whether that request asked for the list again whenever reference data changes. */
+        boolean securityListUpdates;
+        /** SecurityResponseID of the response being collected, fragment by fragment. */
+        String pendingResponseId;
         final List<Instrument> pendingInstruments = new ArrayList<>();
         final Map<String, Feed> feeds = new LinkedHashMap<>();
         final Map<String, Feed> byReqId = new HashMap<>();
@@ -162,10 +176,7 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
         synchronized (sf) {
             sf.loggedOn = true;
             sf.byReqId.clear();
-            sf.pendingInstruments.clear();
-            sf.pendingSecurityReqId = nextId("SL");
-            sf.instrumentsStatus = "Requesting reference data…";
-            send(sf, MarketDataMessages.securityListRequest(sf.pendingSecurityReqId));
+            requestSecurityListLocked(sf, true);
             for (Feed f : sf.feeds.values()) subscribeLocked(sf, f, FeedState.SUBSCRIBING, null);
             log.info("Market data session {} logged on: requested reference data and {} symbol(s)",
                     sid, sf.feeds.size());
@@ -180,7 +191,8 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
         synchronized (sf) {
             sf.loggedOn = false;
             sf.byReqId.clear();
-            sf.pendingSecurityReqId = null;
+            sf.securityReqId = null;
+            sf.pendingResponseId = null;
             sf.pendingInstruments.clear();
             if (sf.instruments.isEmpty()) {
                 sf.instrumentsStatus = "Reference data is requested when the session logs on.";
@@ -209,6 +221,7 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
                 case MsgType.MARKET_DATA_INCREMENTAL_REFRESH -> onIncremental(sf, message);
                 case MsgType.MARKET_DATA_REQUEST_REJECT -> onRequestReject(sf, message);
                 case MarketDataMessages.SECURITY_LIST -> onSecurityList(sf, message);
+                case MarketDataMessages.SECURITY_STATUS_MSG -> onSecurityStatus(sf, message);
                 case MsgType.BUSINESS_MESSAGE_REJECT -> onBusinessReject(sf, message);
                 default -> { /* not a market data message */ }
             }
@@ -227,9 +240,21 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
         synchronized (sf) {
             Feed f = sf.byReqId.get(reqId);
             if (f == null || (symbol != null && !symbol.equals(f.symbol))) return;
-            // A W for a live book is SME resynchronising a subscriber that fell
-            // behind, or the answer to the request sent after a gap.
-            if (f.hasSnapshot) f.resyncs++;
+            String tradeDate = MarketDataMessages.str(m, MarketDataMessages.TRADE_DATE);
+            // At a new business day SME sends every subscription a fresh W with the
+            // next TradeDate. Any other W for a live book is SME resynchronising a
+            // subscriber that fell behind, or the answer to the request sent after a gap.
+            boolean newDay = f.hasSnapshot && tradeDate != null && f.tradeDate != null
+                    && !tradeDate.equals(f.tradeDate);
+            if (f.hasSnapshot && !newDay) f.resyncs++;
+            if (tradeDate != null) f.tradeDate = tradeDate;
+            // The W carries only the status code; the f that follows it brings the
+            // phase. Keep the known phase if the code still matches it.
+            String code = MarketDataMessages.str(m, MarketDataMessages.MD_SECURITY_TRADING_STATUS);
+            if (code != null && (newDay || f.tradingStatus == null
+                    || !code.equals(f.tradingStatus.statusCode()))) {
+                f.tradingStatus = new TradingStatus(null, null, null, code, f.tradeDate, time);
+            }
             f.book.applySnapshot(MarketDataMessages.entries(m), time);
             f.hasSnapshot = true;
             f.state = FeedState.LIVE;
@@ -286,19 +311,47 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
         }
     }
 
+    /**
+     * Asks for the instrument list. With {@code updates} the venue sends it again
+     * whenever reference data changes, which it does at every new business day.
+     */
+    private void requestSecurityListLocked(SessionFeeds sf, boolean updates) {
+        sf.securityReqId = nextId("SL");
+        sf.securityListUpdates = updates;
+        sf.pendingResponseId = null;
+        sf.pendingInstruments.clear();
+        sf.instrumentsStatus = "Requesting reference data…";
+        send(sf, MarketDataMessages.securityListRequest(sf.securityReqId, updates));
+    }
+
     private void onSecurityList(SessionFeeds sf, Message m) {
         String reqId = MarketDataMessages.str(m, MarketDataMessages.SECURITY_REQ_ID);
         String result = MarketDataMessages.str(m, MarketDataMessages.SECURITY_REQUEST_RESULT);
         synchronized (sf) {
-            if (sf.pendingSecurityReqId == null || !sf.pendingSecurityReqId.equals(reqId)) return;
+            if (sf.securityReqId == null || !sf.securityReqId.equals(reqId)) return;
             if (result != null && !"0".equals(result)) {
-                sf.pendingSecurityReqId = null;
+                String reason = MarketDataMessages.str(m, MarketDataMessages.SECURITY_REJECT_REASON);
+                if (sf.securityListUpdates && "1".equals(result) && "3".equals(reason)) {
+                    // A venue that does not offer reference data updates refuses the
+                    // request type. A one-off list is still far better than none.
+                    log.info("Market data session {} does not send reference data updates; "
+                            + "requesting the list once", sf.sessionId);
+                    requestSecurityListLocked(sf, false);
+                    return;
+                }
+                sf.securityReqId = null;
                 sf.pendingInstruments.clear();
                 sf.instrumentsStatus = "Reference data refused: SecurityRequestResult " + result
-                        + ", SecurityRejectReason "
-                        + MarketDataMessages.str(m, MarketDataMessages.SECURITY_REJECT_REASON);
+                        + ", SecurityRejectReason " + reason;
                 sf.instrumentsVersion = signal();
                 return;
+            }
+            // Fragments of one response share a SecurityResponseID; a new ID is a new
+            // response, such as the list the venue resends at a new business day.
+            String responseId = MarketDataMessages.str(m, MarketDataMessages.SECURITY_RESPONSE_ID);
+            if (!java.util.Objects.equals(responseId, sf.pendingResponseId)) {
+                sf.pendingInstruments.clear();
+                sf.pendingResponseId = responseId;
             }
             sf.pendingInstruments.addAll(MarketDataMessages.instruments(m));
             // Keep fragments until the one marked last; absent means a single message.
@@ -307,7 +360,9 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
             sf.instruments.clear();
             for (Instrument i : sf.pendingInstruments) sf.instruments.put(i.symbol(), i);
             sf.pendingInstruments.clear();
-            sf.pendingSecurityReqId = null;
+            sf.pendingResponseId = null;
+            // A subscribed request keeps receiving lists; a one-off is finished.
+            if (!sf.securityListUpdates) sf.securityReqId = null;
             sf.instrumentsStatus = null;
             long v = signal();
             sf.instrumentsVersion = v;
@@ -324,11 +379,30 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
         log.info("Business message reject on {} for MsgType {}: {}", sf.sessionId, refType, text);
         if (MarketDataMessages.SECURITY_LIST_REQUEST.equals(refType)) {
             synchronized (sf) {
-                sf.pendingSecurityReqId = null;
+                sf.securityReqId = null;
                 sf.instrumentsStatus = "The venue does not support SecurityListRequest"
                         + (text != null ? ": " + text : "");
                 sf.instrumentsVersion = signal();
             }
+        }
+    }
+
+    /**
+     * A symbol's trading phase. Every market data subscription gets one after each
+     * W and one whenever the phase changes, carrying the subscription's MDReqID in
+     * SecurityStatusReqID — so the status needs no request of its own, and one
+     * for a replaced subscription is recognised and ignored.
+     */
+    private void onSecurityStatus(SessionFeeds sf, Message m) {
+        String reqId = MarketDataMessages.str(m, MarketDataMessages.SECURITY_STATUS_REQ_ID);
+        String symbol = MarketDataMessages.str(m, MarketDataMessages.SYMBOL);
+        TradingStatus status = MarketDataMessages.tradingStatus(m, sendingTime(m));
+        synchronized (sf) {
+            Feed f = sf.byReqId.get(reqId);
+            if (f == null || (symbol != null && !symbol.equals(f.symbol))) return;
+            f.tradingStatus = status;
+            if (status.tradeDate() != null) f.tradeDate = status.tradeDate();
+            f.version = signal();
         }
     }
 
@@ -533,7 +607,7 @@ public class GatewayMarketDataService implements MarketDataService, FixMessageLi
                     b.bids, b.offers, b.bidLevels, b.offerLevels, b.lastTrade,
                     b.open, b.high, b.low, b.vwap, b.volume, b.reference, b.rptSeq,
                     f.mdReqId, f.gaps, f.resyncs, f.lastUpdate, f.version,
-                    sf.instruments.get(f.symbol)));
+                    sf.instruments.get(f.symbol), f.tradingStatus, f.tradeDate, b.auction));
         }
     }
 

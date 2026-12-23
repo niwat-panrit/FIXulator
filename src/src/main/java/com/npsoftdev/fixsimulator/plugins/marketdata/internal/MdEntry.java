@@ -16,9 +16,17 @@ import java.math.BigDecimal;
  * @param tradeId   TradeID (1003)
  * @param aggressor AggressorSide (2446): '1' buy, '2' sell
  * @param rptSeq    RptSeq (83)
+ * @param tradeCondition TradeCondition (277) on an imbalance entry: 'P' more buyers, 'Q' more sellers
  */
 record MdEntry(Character action, char type, String symbol, BigDecimal price, String priceText,
-               Long size, Integer orders, String tradeId, Character aggressor, Long rptSeq) {
+               Long size, Integer orders, String tradeId, Character aggressor, Long rptSeq,
+               Character tradeCondition) {
+
+    /** An entry with no TradeCondition: every type but the auction imbalance. */
+    MdEntry(Character action, char type, String symbol, BigDecimal price, String priceText,
+            Long size, Integer orders, String tradeId, Character aggressor, Long rptSeq) {
+        this(action, type, symbol, price, priceText, size, orders, tradeId, aggressor, rptSeq, null);
+    }
 
     static final char BID = '0';
     static final char OFFER = '1';
@@ -29,6 +37,10 @@ record MdEntry(Character action, char type, String symbol, BigDecimal price, Str
     static final char LOW = '8';
     static final char VWAP = '9';
     static final char VOLUME = 'B';
+    /** During a call auction: the price the book would uncross at now, and the volume that would trade. */
+    static final char AUCTION_PRICE = 'Q';
+    /** During a call auction: surplus volume on the heavier side at the indicative price. */
+    static final char IMBALANCE = 'A';
 
     static final char NEW = '0';
     static final char CHANGE = '1';

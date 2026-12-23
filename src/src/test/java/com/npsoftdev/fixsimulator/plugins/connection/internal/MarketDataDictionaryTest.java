@@ -25,6 +25,10 @@ class MarketDataDictionaryTest {
         assertTrue(snapshotEntry.isField(2446), "AggressorSide in a W entry");
         assertTrue(dd.getGroup("X", 268).getDataDictionary().isField(2446), "AggressorSide in an X entry");
         assertTrue(dd.isMsgField("W", 779), "LastUpdateTime in the W body");
+        assertTrue(dd.isField(1682), "MDSecurityTradingStatus is defined");
+        assertTrue(dd.isMsgField("W", 1682), "MDSecurityTradingStatus in the W body");
+        assertTrue(dd.isMsgField("f", 75), "TradeDate in SecurityStatus");
+        assertTrue(dd.getGroup("X", 268).getDataDictionary().isField(277), "TradeCondition on an imbalance entry");
     }
 
     @Test

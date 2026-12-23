@@ -431,7 +431,8 @@ per symbol with its order book, its feed status, and the day's statistics.</p>
   <li>Pick a <strong>Market data session</strong>. This choice is yours alone and is remembered
       between restarts; it does not change the order entry session in the top bar.</li>
   <li>Press <strong>Connect</strong> if the session is not logged on. On logon FIXulator asks the
-      venue for its instrument list, which then suggests symbols as you type.</li>
+      venue for its instrument list, which then suggests symbols as you type. The venue sends the
+      list again at each new business day, with that day's reference prices and price bands.</li>
   <li>Type a symbol and press <strong>Subscribe</strong>. Remove one with the × on its card.</li>
 </ol>
 
@@ -440,12 +441,25 @@ per symbol with its order book, its feed status, and the day's statistics.</p>
 <table>
   <thead><tr><th>Part</th><th>What it shows</th></tr></thead>
   <tbody>
-    <tr><td>Status</td><td><em>Live</em>; <em>Subscribing</em> until the first snapshot arrives;
+    <tr><td>Feed status</td><td>The state of FIXulator's subscription, top right: <em>Live</em>;
+        <em>Subscribing</em> until the first snapshot arrives;
         <em>Resyncing</em> after FIXulator noticed a missed update and asked for a fresh snapshot;
         <em>Rejected</em> with the venue's reason; <em>Disconnected</em> (the last known state,
         dimmed) or <em>Waiting for session</em> while the session is logged out. A red
         <em>Suspended</em> badge appears when the venue lists the instrument as suspended.</td></tr>
-    <tr><td>Last trade</td><td>Price, quantity, which side was the aggressor, time, and the change
+    <tr><td>Trading phase</td><td>The instrument's current phase as the venue names it — for SME
+        <em>Startup</em>, <em>Pre-Open1</em>, <em>Open1</em>, <em>Intermission</em>,
+        <em>Pre-Close</em>, <em>Closed</em> and so on — coloured green while it trades
+        continuously, amber during a call auction, grey when closed and red if halted. Next to it:
+        the kind of session (opening auction, continuous trading…), when the phase began, and the
+        trade date. It comes with the symbol's market data and updates the moment the phase
+        changes; nothing extra needs subscribing.</td></tr>
+    <tr><td>Auction</td><td>During a call auction, an amber strip with the indicative price — the price
+        the auction would uncross at now — and the volume that would trade there, plus the
+        imbalance: the surplus volume and whether buyers or sellers have more. Bids and asks may
+        overlap while the auction runs; that is normal until it ends.</td></tr>
+    <tr><td>Last trade</td><td>Price, quantity, which side was the aggressor (<em>auction</em> for an
+        auction trade, which has none), time, and the change
         against the reference (prior close) price. The price flashes green or red on each
         trade.</td></tr>
     <tr><td>Statistics</td><td>Open, high, low, VWAP, volume, reference price, and the day's price

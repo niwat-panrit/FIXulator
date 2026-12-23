@@ -1,6 +1,7 @@
 package com.npsoftdev.fixsimulator.plugins.marketdata.internal;
 
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.Instrument;
+import com.npsoftdev.fixsimulator.plugins.marketdata.api.TradingStatus;
 import quickfix.FieldMap;
 import quickfix.FieldNotFound;
 import quickfix.Group;
@@ -69,19 +70,33 @@ final class MarketDataMessages {
     static final int AGGRESSOR_SIDE = 2446;
     static final int SECURITY_ID = 48;
     static final int CURRENCY = 15;
+    static final int TRADE_DATE = 75;
+    static final int TRADE_CONDITION = 277;
+    static final int SECURITY_STATUS_REQ_ID = 324;
+    static final int UNSOLICITED_INDICATOR = 325;
+    static final int SECURITY_TRADING_STATUS = 326;
+    static final int TRADING_SESSION_SUB_ID = 625;
+    static final int MD_SECURITY_TRADING_STATUS = 1682;
 
     static final String SECURITY_LIST_REQUEST = "x";
     static final String SECURITY_LIST = "y";
+    static final String SECURITY_STATUS_MSG = "f";
 
     private MarketDataMessages() {}
 
     // ── Outbound ─────────────────────────────────────────────────────────────
 
-    /** {@code SecurityListRequest (x)} for every instrument the venue lists. */
-    static Message securityListRequest(String securityReqId) {
+    /**
+     * {@code SecurityListRequest (x)} for every instrument the venue lists. With
+     * {@code updates}, the venue sends the whole list again whenever reference
+     * data changes — at each new business day, with the new reference prices and
+     * bands. Without, one snapshot.
+     */
+    static Message securityListRequest(String securityReqId, boolean updates) {
         Message m = withType(SECURITY_LIST_REQUEST);
         m.setString(SECURITY_REQ_ID, securityReqId);
         m.setInt(SECURITY_LIST_REQUEST_TYPE, 4);
+        if (updates) m.setChar(SUBSCRIPTION_REQUEST_TYPE, '1');
         return m;
     }
 
@@ -135,6 +150,7 @@ final class MarketDataMessages {
             String action = str(g, MD_UPDATE_ACTION);
             String px = str(g, MD_ENTRY_PX);
             String aggressor = str(g, AGGRESSOR_SIDE);
+            String condition = str(g, TRADE_CONDITION);
             out.add(new MdEntry(
                     action == null || action.isEmpty() ? null : action.charAt(0),
                     type.charAt(0),
@@ -145,9 +161,30 @@ final class MarketDataMessages {
                     integer(g, NUMBER_OF_ORDERS),
                     str(g, TRADE_ID),
                     aggressor == null || aggressor.isEmpty() ? null : aggressor.charAt(0),
-                    lng(g, RPT_SEQ)));
+                    lng(g, RPT_SEQ),
+                    condition == null || condition.isEmpty() ? null : condition.charAt(0)));
         }
         return out;
+    }
+
+    /**
+     * The trading status in a {@code SecurityStatus (f)}. Text (58) carries the
+     * phase ID and title joined by '|'; an error reply has no symbol and its
+     * Text is the reason, so it is kept as the title.
+     */
+    static TradingStatus tradingStatus(Message m, Instant time) {
+        String text = str(m, TEXT);
+        String id = null;
+        String title = text;
+        if (text != null) {
+            int bar = text.indexOf('|');
+            if (bar >= 0) {
+                id = text.substring(0, bar).trim();
+                title = text.substring(bar + 1).trim();
+            }
+        }
+        return new TradingStatus(id, title, str(m, TRADING_SESSION_SUB_ID),
+                str(m, SECURITY_TRADING_STATUS), str(m, TRADE_DATE), time);
     }
 
     /** The instruments in one {@code SecurityList (y)} fragment. */

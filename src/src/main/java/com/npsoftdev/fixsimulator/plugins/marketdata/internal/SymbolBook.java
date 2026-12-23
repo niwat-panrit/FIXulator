@@ -42,6 +42,12 @@ final class SymbolBook {
     private Long volume;
     private String reference;
 
+    // Call auction state; all null outside an auction.
+    private String indicativePrice;
+    private Long indicativeVolume;
+    private Long imbalance;
+    private Character imbalanceSide;
+
     /** Last RptSeq applied, or -1 when unknown (before a snapshot, or one with no entries). */
     private long rptSeq = -1;
 
@@ -52,11 +58,15 @@ final class SymbolBook {
         lastTrade = null;
         open = high = low = vwap = reference = null;
         volume = null;
+        clearIndicative();
+        clearImbalance();
         rptSeq = -1;
         for (MdEntry e : entries) {
             switch (e.type()) {
                 case MdEntry.BID, MdEntry.OFFER -> putLevel(e);
                 case MdEntry.TRADE -> lastTrade = trade(e, time);
+                case MdEntry.AUCTION_PRICE -> setIndicative(e);
+                case MdEntry.IMBALANCE -> setImbalance(e);
                 default -> applyStatistic(e);
             }
             // Every entry of a snapshot carries the same RptSeq: the last one it reflects.
@@ -78,13 +88,20 @@ final class SymbolBook {
         }
         switch (e.type()) {
             case MdEntry.BID, MdEntry.OFFER -> {
-                if (e.action() != null && e.action() == MdEntry.DELETE) {
+                if (isDelete(e)) {
                     if (e.price() != null) side(e.type()).remove(e.price());
                 } else {
                     putLevel(e);
                 }
             }
             case MdEntry.TRADE -> lastTrade = trade(e, time);
+            // Indicative price and imbalance: new or change replaces, delete removes.
+            case MdEntry.AUCTION_PRICE -> {
+                if (isDelete(e)) clearIndicative(); else setIndicative(e);
+            }
+            case MdEntry.IMBALANCE -> {
+                if (isDelete(e)) clearImbalance(); else setImbalance(e);
+            }
             default -> applyStatistic(e);
         }
         if (seq != null) rptSeq = seq;
@@ -109,6 +126,8 @@ final class SymbolBook {
         b.volume = volume;
         b.reference = reference;
         b.rptSeq = rptSeq;
+        b.auction = indicativePrice == null && imbalance == null ? null
+                : new SymbolSnapshot.Auction(indicativePrice, indicativeVolume, imbalance, imbalanceSide);
     }
 
     /** The parts of a {@link SymbolSnapshot} the book supplies. */
@@ -121,6 +140,7 @@ final class SymbolBook {
         String open, high, low, vwap, reference;
         Long volume;
         long rptSeq = -1;
+        SymbolSnapshot.Auction auction;
     }
 
     // ── Internals ────────────────────────────────────────────────────────────
@@ -130,6 +150,30 @@ final class SymbolBook {
         side(e.type()).put(e.price(), new Level(e.priceText().trim(),
                 e.size() != null ? e.size() : 0L,
                 e.orders() != null ? e.orders() : 0));
+    }
+
+    private static boolean isDelete(MdEntry e) {
+        return e.action() != null && e.action() == MdEntry.DELETE;
+    }
+
+    private void setIndicative(MdEntry e) {
+        indicativePrice = e.priceText() != null ? e.priceText().trim() : null;
+        indicativeVolume = e.size();
+    }
+
+    private void clearIndicative() {
+        indicativePrice = null;
+        indicativeVolume = null;
+    }
+
+    private void setImbalance(MdEntry e) {
+        imbalance = e.size();
+        imbalanceSide = e.tradeCondition();
+    }
+
+    private void clearImbalance() {
+        imbalance = null;
+        imbalanceSide = null;
     }
 
     private TreeMap<BigDecimal, Level> side(char type) {

@@ -97,6 +97,8 @@ class MarketDataEndToEndTest {
         assertEquals(400L, s.volume());
         assertEquals("60.50", s.referencePrice());
         assertEquals(0, s.gaps(), "a full subscription sees every RptSeq");
+        assertEquals("OPEN1", s.tradingStatus().phaseId(), "status came with the market data subscription");
+        assertEquals("Open1", s.tradingStatus().displayName(), "a '|' inside Text survives the wire");
 
         await(() -> Optional.ofNullable(md.getSnapshot(sid, "AOT", 10).orElseThrow().instrument()));
         assertEquals("1002", md.getSnapshot(sid, "AOT", 10).orElseThrow().instrument().securityId());
@@ -105,7 +107,7 @@ class MarketDataEndToEndTest {
 
     // ── A stand-in for SME ───────────────────────────────────────────────────
 
-    /** Answers a SecurityListRequest with AOT, and a subscription with a snapshot and three updates. */
+    /** Answers a SecurityListRequest with AOT, and a subscription with a snapshot, its status and updates. */
     private static final class SmeStub extends ApplicationAdapter {
         @Override
         public void fromApp(Message m, SessionID sid) {
@@ -118,6 +120,8 @@ class MarketDataEndToEndTest {
                 } else if ("V".equals(type) && "1".equals(m.getString(263))) {
                     String req = m.getString(262);
                     send(SmeFixtures.withReqId(SmeFixtures.W_EMPTY, req), sid);
+                    // The symbol's trading status follows its snapshot, under the MDReqID.
+                    send(SmeFixtures.withStatusReqId(SmeFixtures.F_OPEN1.replace("|55=PTT|", "|55=AOT|"), req), sid);
                     send(SmeFixtures.withReqId(SmeFixtures.X_OFFER, req), sid);
                     // A market buy of 400 against the offer, as a full subscriber sees it:
                     // trade, open, high, low, VWAP, volume, then the reduced offer.

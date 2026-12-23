@@ -298,6 +298,19 @@
             c.detail = c.el.appendChild(el('div', 'md-detail'));
             c.detail.hidden = true;
 
+            // Trading phase, from the venue's SecurityStatus
+            var phase = el('div', 'md-phase');
+            c.phaseBadge = phase.appendChild(el('span', 'badge md-phase-badge bg-light text-muted', 'Phase unknown'));
+            c.phaseInfo = phase.appendChild(el('span', 'md-phase-info'));
+            c.el.appendChild(phase);
+
+            // Call auction: indicative price and imbalance
+            c.auction = c.el.appendChild(el('div', 'md-auction'));
+            c.auction.appendChild(el('span', 'md-auction-label', 'Auction'));
+            c.auctionPx = c.auction.appendChild(el('span', 'md-auction-px'));
+            c.auctionImb = c.auction.appendChild(el('span', 'md-auction-imb'));
+            c.auction.hidden = true;
+
             // Last trade and change versus reference
             var last = el('div', 'md-last');
             c.lastPx = last.appendChild(el('span', 'md-last-px', '—'));
@@ -389,7 +402,8 @@
                 c.lastTradeId = last.id;
                 c.lastPrice = last.p;
                 setText(c, 'lastPx', c.lastPx, last.p);
-                var side = last.side === '1' ? ' ▲ buy' : last.side === '2' ? ' ▼ sell' : '';
+                // Auction trades have no aggressor: everything trades at one price.
+                var side = last.side === '1' ? ' ▲ buy' : last.side === '2' ? ' ▼ sell' : ' · auction';
                 setText(c, 'lastInfo', c.lastInfo, fmtQty(last.q) + ' @ ' + last.p + side + (last.t ? ' · ' + last.t : ''));
             } else {
                 setText(c, 'lastPx', c.lastPx, '—');
@@ -398,6 +412,9 @@
             setText(c, 'chg', c.chg, s.chg ? s.chg + ' (' + s.chgPct + '%)' : '');
             c.chg.classList.toggle('md-up', !!s.chg && s.chg.charAt(0) === '+');
             c.chg.classList.toggle('md-down', !!s.chg && s.chg.charAt(0) === '-');
+
+            drawPhase(c, s);
+            drawAuction(c, s.auction);
 
             setStat(c, 'open', s.open);
             setStat(c, 'high', s.high);
@@ -422,6 +439,37 @@
                 + (s.resyncs ? ' · resyncs ' + s.resyncs : '')
                 + (s.updated ? ' · ' + s.updated : '');
             setText(c, 'foot', c.foot, foot);
+        }
+
+        // Colour by SecurityTradingStatus: 17 trading, 21 call auction, 18 closed, 2 halted.
+        var PHASE_CSS = { '17': 'bg-success', '21': 'bg-warning text-dark', '18': 'bg-secondary', '2': 'bg-danger' };
+
+        function drawPhase(c, s) {
+            var p = s.phase;
+            var name = p ? (p.name || 'Phase unknown') : 'Phase unknown';
+            var css = p && PHASE_CSS[p.code] ? PHASE_CSS[p.code] : 'bg-light text-muted';
+            if (c.cache.phaseCss !== css) {
+                c.cache.phaseCss = css;
+                c.phaseBadge.className = 'badge md-phase-badge ' + css;
+            }
+            setText(c, 'phaseName', c.phaseBadge, name);
+            c.phaseBadge.title = p && p.codeLabel ? p.codeLabel + (p.id ? ' (' + p.id + ')' : '') : '';
+            var info = [];
+            if (p && p.session) info.push(p.session);
+            if (p && p.since) info.push('since ' + p.since);
+            if (s.tradeDate) info.push('trade date ' + s.tradeDate);
+            setText(c, 'phaseInfo', c.phaseInfo, info.join(' · '));
+        }
+
+        function drawAuction(c, a) {
+            c.auction.hidden = !a;
+            if (!a) return;
+            setText(c, 'auctionPx', c.auctionPx, a.px
+                ? 'Indicative ' + a.px + (a.vol !== null && a.vol !== undefined ? ' × ' + fmtQty(a.vol) : '')
+                : 'No indicative price');
+            setText(c, 'auctionImb', c.auctionImb, a.imb !== null && a.imb !== undefined
+                ? 'Imbalance ' + fmtQty(a.imb) + (a.imbSide ? ' ' + a.imbSide.toLowerCase() : '')
+                : 'Balanced');
         }
 
         function drawDepth(c, s) {

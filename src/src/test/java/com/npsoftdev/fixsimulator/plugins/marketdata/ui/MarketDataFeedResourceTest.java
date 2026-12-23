@@ -5,6 +5,7 @@ import com.npsoftdev.fixsimulator.plugins.connection.api.SessionFacade;
 import com.npsoftdev.fixsimulator.plugins.connection.internal.GatewayConnectionService;
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.FeedState;
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.SymbolSnapshot;
+import com.npsoftdev.fixsimulator.plugins.marketdata.api.TradingStatus;
 import com.npsoftdev.fixsimulator.plugins.marketdata.internal.GatewayMarketDataService;
 import com.npsoftdev.fixsimulator.plugins.marketdata.internal.WatchlistStore;
 import com.npsoftdev.fixsimulator.plugins.user.api.User;
@@ -114,7 +115,11 @@ class MarketDataFeedResourceTest {
                 List.of(new SymbolSnapshot.Level("60.25", 200, 1)), List.of(), 1, 0,
                 new SymbolSnapshot.LastTrade("60.75", 400, "3", '1', Instant.parse("2026-12-19T05:47:59.713Z")),
                 "60.50", "60.75", "60.50", "60.625000", 800L, "60.50", 12, "FXL-MD-1", 0, 0,
-                Instant.parse("2026-12-19T05:48:00Z"), 42, null);
+                Instant.parse("2026-12-19T05:48:00Z"), 42, null,
+                new TradingStatus("PRE_CLOSE", "Pre-Close", "4", "21", "20261219",
+                        Instant.parse("2026-12-19T05:40:00Z")),
+                "20261219",
+                new SymbolSnapshot.Auction("60.75", 1200L, 300L, 'Q'));
 
         Map<String, Object> json = MarketDataFeedResource.symbolJson(s, ZoneId.of("Asia/Bangkok"));
 
@@ -127,6 +132,21 @@ class MarketDataFeedResourceTest {
         assertEquals("12:47:59.713", last.get("t"), "UTC+7");
         assertEquals("1", last.get("side"));
         assertEquals("12:48:00.000", json.get("updated"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> phase = (Map<String, Object>) json.get("phase");
+        assertEquals("Pre-Close", phase.get("name"));
+        assertEquals("PRE_CLOSE", phase.get("id"));
+        assertEquals("21", phase.get("code"));
+        assertEquals("Closing auction", phase.get("session"));
+        assertEquals("12:40:00.000", phase.get("since"));
+        assertEquals("2026-12-19", json.get("tradeDate"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> auction = (Map<String, Object>) json.get("auction");
+        assertEquals("60.75", auction.get("px"));
+        assertEquals(1200L, auction.get("vol"));
+        assertEquals(300L, auction.get("imb"));
+        assertEquals("Sell", auction.get("imbSide"));
     }
 
     private Map<String, Object> build(long since, String sel, String watch, String status) {

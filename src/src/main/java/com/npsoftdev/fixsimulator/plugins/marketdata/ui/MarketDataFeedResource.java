@@ -9,6 +9,7 @@ import com.npsoftdev.fixsimulator.plugins.connection.api.SessionPurpose;
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.Instrument;
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.MarketDataService;
 import com.npsoftdev.fixsimulator.plugins.marketdata.api.SymbolSnapshot;
+import com.npsoftdev.fixsimulator.plugins.marketdata.api.TradingStatus;
 import com.npsoftdev.fixsimulator.plugins.user.api.AuthService;
 import com.npsoftdev.fixsimulator.plugins.user.api.Permission;
 import com.npsoftdev.fixsimulator.plugins.user.api.User;
@@ -265,6 +266,33 @@ public class MarketDataFeedResource extends AbstractResource {
         m.put("ref", ref);
         putChange(m, t != null ? t.price() : null, ref);
 
+        TradingStatus ts = s.tradingStatus();
+        if (ts != null) {
+            Map<String, Object> phase = new LinkedHashMap<>();
+            phase.put("id", ts.phaseId());
+            phase.put("name", ts.displayName());
+            phase.put("code", ts.statusCode());
+            phase.put("codeLabel", ts.statusLabel());
+            phase.put("session", ts.sessionLabel());
+            phase.put("since", time(ts.time(), zone));
+            m.put("phase", phase);
+        } else {
+            m.put("phase", null);
+        }
+        m.put("tradeDate", date(s.tradeDate()));
+
+        SymbolSnapshot.Auction auction = s.auction();
+        if (auction != null) {
+            Map<String, Object> a = new LinkedHashMap<>();
+            a.put("px", auction.price());
+            a.put("vol", auction.volume());
+            a.put("imb", auction.imbalance());
+            a.put("imbSide", auction.imbalanceSideLabel());
+            m.put("auction", a);
+        } else {
+            m.put("auction", null);
+        }
+
         m.put("rptSeq", s.rptSeq());
         m.put("mdReqId", s.mdReqId());
         m.put("gaps", s.gaps());
@@ -315,6 +343,14 @@ public class MarketDataFeedResource extends AbstractResource {
 
     private static String time(Instant t, ZoneId zone) {
         return t != null ? TIME.format(t.atZone(zone)) : null;
+    }
+
+    /** YYYYMMDD as YYYY-MM-DD; anything else unchanged. */
+    private static String date(String yyyymmdd) {
+        if (yyyymmdd == null || yyyymmdd.length() != 8 || !yyyymmdd.chars().allMatch(Character::isDigit)) {
+            return yyyymmdd;
+        }
+        return yyyymmdd.substring(0, 4) + "-" + yyyymmdd.substring(4, 6) + "-" + yyyymmdd.substring(6);
     }
 
     private static ZoneId zoneOf(User u) {

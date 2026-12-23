@@ -688,25 +688,47 @@ FIX sessions.
 
 ## 20. Market Data (Market info page)
 
-Implements the *SME Market Data Interface Specification (FIX 5.0 SP2), Draft 2*
-as a subscriber.
+Implements the *SME Market Data Interface Specification (FIX 5.0 SP2), Draft 4*
+(23 Dec 2026) as a subscriber: reference data, level-2 books, trades and
+statistics, trading phases, and call auctions.
 
 ### Flow
 1. Market data session logs on → `GatewayMarketDataService.onLogon` sends
-   `SecurityListRequest (x)` (`559=4`) and one `MarketDataRequest (V)` per watched
-   symbol: `263=1`, `264=0`, `265=1`, no `267` — full book, every entry type.
-   Asking for everything is what makes `RptSeq` a gap check.
-2. `SecurityList (y)` fragments are collected until `LastFragment=Y`; the result
-   feeds the symbol picker (`<datalist>`) and each card's reference data. Adding a
-   symbol the venue does not list is refused once the list is known.
-3. `W` replaces the symbol's `SymbolBook`; `X` entries are applied in order. An
+   `SecurityListRequest (x)` (`559=4`, `263=1`) and one `MarketDataRequest (V)` per
+   watched symbol: `263=1`, `264=0`, `265=1`, no `267` — full book, every entry
+   type, including the auction entries `Q` and `A`. Asking for everything is what
+   makes `RptSeq` a gap check.
+2. `SecurityList (y)` fragments are collected per `SecurityResponseID` until
+   `LastFragment=Y`; the result feeds the symbol picker (`<datalist>`) and each
+   card's reference data. Because the request asked for updates (`263=1`), SME
+   resends the whole list when reference data changes — at each new business day,
+   with new reference prices and bands — and it replaces the held list. A venue
+   that refuses `263=1` (`560=1`, `1607=3`, as Draft 2 did) gets a one-off request
+   instead. Adding a symbol the venue does not list is refused once the list is
+   known.
+3. **Trading status comes with the market data subscription** — no
+   `SecurityStatusRequest (e)` is sent. SME follows each `W` with a
+   `SecurityStatus (f)` (`UnsolicitedIndicator=N`) and sends another on every phase
+   change (`Y`), with the subscription's MDReqID in `SecurityStatusReqID (324)`;
+   so an `f` for a replaced subscription is recognised and ignored, like its `X`s.
+   `Text (58)` is `PHASE_ID|Title`, a literal `|` inside the field. The `W` itself
+   carries only the status code (`MDSecurityTradingStatus (1682)`) and
+   `TradeDate (75)`: a known phase is kept if the code still matches, otherwise the
+   card shows the code until the `f` arrives.
+4. `W` replaces the symbol's `SymbolBook`; `X` entries are applied in order. An
    entry whose `RptSeq` is at or below the last applied one is skipped (already in
    the snapshot); a jump of more than 1 is a **gap**: unsubscribe, resubscribe
    under a *new* MDReqID (so in-flight updates for the old one are ignored), state
-   `RESYNCING` until the new `W`.
-4. A `W` for a live book with no new request is SME resynchronising a slow
-   subscriber: counted as a resync, treated as any snapshot.
-5. `Y` → state `REJECTED` with the venue's text. Logout → `DISCONNECTED`, last
+   `RESYNCING` until the new `W`. Auction entries are part of the sequence:
+   `Q` (indicative price and volume) and `A` (imbalance volume, `TradeCondition`
+   `P` more buyers / `Q` more sellers) are replaced by `0`/`1` and removed by `2`;
+   neither exists outside a call auction. During an auction bids and offers may
+   cross, and uncross trades carry no `AggressorSide`.
+5. A `W` for a live book with no new request is SME resynchronising a slow
+   subscriber: counted as a resync, treated as any snapshot. A `W` with a new
+   `TradeDate` is the new business day, not a resync. `RptSeq` no longer restarts
+   at a new day (Draft 3); the fresh `W` resets the book either way.
+6. `Y` → state `REJECTED` with the venue's text. Logout → `DISCONNECTED`, last
    state kept on screen; every symbol is resubscribed at the next logon.
 
 ### Subscriptions are shared, watchlists are per user
@@ -744,8 +766,19 @@ web threads. Each session's state is guarded by its own monitor, watchlists by
 through one ordered sender thread, so a QuickFIX/J callback never blocks on a
 send.
 
-### Not implemented (not published by SME yet)
-Trading status (`SecurityStatus (f)`), auctions, official close, trade count.
-Change versus reference is computed by FIXulator from the last trade and the
-reference price.
+### Trading status on the card
+The phase badge shows the phase title (`Pre-Open1`, `Open1`, `Closed`…),
+coloured by `SecurityTradingStatus`: 17 ready to trade green, 21 pre-open (call
+auction) amber, 18 not available grey, 2 halt red; its tooltip gives the code in
+words and the phase ID. Beside it: the `TradingSessionSubID` in words, when the
+phase began, and the trade date. While a call auction runs an amber strip shows
+the indicative price × volume and the imbalance and its side.
+
+### Not implemented
+- `SecurityStatusRequest (e)`: not needed — the status arrives with the market data
+  subscription. (Following instruments without subscribing their book would need it.)
+- Not published by SME yet: halts (`326=2` is shown if it comes), the official
+  closing price entry, trade count, intraday reference data changes
+  (`SecurityListUpdateReport (BK)`). Change versus reference is computed by
+  FIXulator from the last trade and the reference price.
 

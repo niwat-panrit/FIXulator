@@ -132,6 +132,54 @@ class SymbolBookTest {
         assertEquals("60.500000", b.vwap);
     }
 
+    @Test
+    void callAuction_keepsTheIndicativePriceAndImbalanceUntilDeleted() {
+        SymbolBook book = new SymbolBook();
+        book.applySnapshot(List.of(level(MdEntry.BID, "35.00", 1000, 1)), T);   // RptSeq 5 in the helper
+        long seq = book.rptSeq();
+
+        for (MdEntry e : renumber(entries(SmeFixtures.X_AUCTION_CROSS), seq + 1)) {
+            assertEquals(SymbolBook.Outcome.APPLIED, book.applyIncremental(e, T));
+        }
+        SymbolBook.Builder b = copy(book);
+        assertEquals(new SymbolSnapshot.Auction("35.00", 600L, 400L, 'P'), b.auction);
+        assertEquals("Buy", b.auction.imbalanceSideLabel());
+        assertEquals("35.00", b.bids.get(0).price());
+        assertEquals("34.50", b.offers.get(0).price(), "a crossed book is normal during an auction");
+
+        for (MdEntry e : renumber(entries(SmeFixtures.X_AUCTION_CHANGE), seq + 4)) book.applyIncremental(e, T);
+        assertEquals(600L, copy(book).auction.imbalance());
+
+        // The auction uncrosses: Q and A are deleted, each in its own entry.
+        book.applyIncremental(new MdEntry('2', MdEntry.AUCTION_PRICE, "PTT", new BigDecimal("35.00"), "35.00",
+                null, null, null, null, seq + 6), T);
+        assertNull(copy(book).auction.price());
+        assertEquals(600L, copy(book).auction.imbalance(), "the imbalance has its own delete");
+        book.applyIncremental(new MdEntry('2', MdEntry.IMBALANCE, "PTT", null, null,
+                null, null, null, null, seq + 7), T);
+        assertNull(copy(book).auction, "no auction state outside an auction");
+    }
+
+    @Test
+    void auctionUncross_tradeHasNoAggressor() {
+        SymbolBook book = liveBookWithOfferAndBid();
+        book.applyIncremental(new MdEntry('0', MdEntry.TRADE, "AOT", new BigDecimal("60.50"), "60.50",
+                600L, null, "7", null, 3L), T);
+
+        assertNull(copy(book).lastTrade.aggressorSide());
+    }
+
+    @Test
+    void snapshotDuringAnAuction_loadsTheIndicativePriceAndImbalance() {
+        SymbolBook book = new SymbolBook();
+        book.applySnapshot(List.of(
+                new MdEntry(null, MdEntry.AUCTION_PRICE, null, new BigDecimal("35.00"), "35.00", 600L,
+                        null, null, null, 4L),
+                new MdEntry(null, MdEntry.IMBALANCE, null, null, null, 400L, null, null, null, 4L, 'Q')), T);
+
+        assertEquals(new SymbolSnapshot.Auction("35.00", 600L, 400L, 'Q'), copy(book).auction);
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private static SymbolBook liveBookWithOfferAndBid() {
@@ -153,7 +201,8 @@ class SymbolBookTest {
     private static List<MdEntry> renumber(List<MdEntry> entries, long first) {
         long[] next = {first};
         return entries.stream().map(e -> new MdEntry(e.action(), e.type(), e.symbol(), e.price(),
-                e.priceText(), e.size(), e.orders(), e.tradeId(), e.aggressor(), next[0]++)).toList();
+                e.priceText(), e.size(), e.orders(), e.tradeId(), e.aggressor(), next[0]++,
+                e.tradeCondition())).toList();
     }
 
     private static SymbolBook.Builder copy(SymbolBook book) {

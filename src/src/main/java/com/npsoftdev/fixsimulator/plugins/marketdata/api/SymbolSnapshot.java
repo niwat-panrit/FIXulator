@@ -30,8 +30,30 @@ public record SymbolSnapshot(
         int          resyncs,          // snapshots that replaced a live book
         Instant      lastUpdate,
         long         version,          // rises on every change; compare to skip unchanged symbols
-        Instrument   instrument        // reference data, or null until the SecurityList arrives
+        Instrument   instrument,       // reference data, or null until the SecurityList arrives
+        TradingStatus tradingStatus,   // trading phase, or null until the venue sends one
+        String       tradeDate,        // business date of the book, YYYYMMDD, when the venue sends one
+        Auction      auction           // indicative price and imbalance; null outside a call auction
 ) implements Serializable {
+
+    /**
+     * What a call auction would do if it ended now. Either half can be absent:
+     * no price may be able to form, and a balanced book has no imbalance.
+     *
+     * @param price          indicative price (MDEntryType Q), the price that trades the most volume
+     * @param volume         volume that would trade at it
+     * @param imbalance      surplus volume on the heavier side (MDEntryType A)
+     * @param imbalanceSide  'P' more buyers, 'Q' more sellers (TradeCondition 277)
+     */
+    public record Auction(String price, Long volume, Long imbalance, Character imbalanceSide)
+            implements Serializable {
+
+        /** "Buy", "Sell", or null when the venue did not say. */
+        public String imbalanceSideLabel() {
+            if (imbalanceSide == null) return null;
+            return imbalanceSide == 'P' ? "Buy" : imbalanceSide == 'Q' ? "Sell" : String.valueOf(imbalanceSide);
+        }
+    }
 
     /** One aggregated price level. */
     public record Level(String price, long size, int orders) implements Serializable {}
